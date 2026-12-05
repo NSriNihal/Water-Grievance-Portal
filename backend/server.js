@@ -33,6 +33,7 @@ const allowedOrigins = [
     "http://localhost:5174",
     "http://localhost:5175",
     "https://hyper-local-delivery-dispatcher.vercel.app",
+    "https://mananeeru.vercel.app",
     frontendUrl
 ].filter(Boolean)
 
