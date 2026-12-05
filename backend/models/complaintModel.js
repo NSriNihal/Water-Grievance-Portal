@@ -25,7 +25,7 @@ const complaintSchema = new mongoose.Schema({
     ward: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Ward",
-        required: true
+        default: null
     },
     category: {
         type: String,
@@ -43,6 +43,11 @@ const complaintSchema = new mongoose.Schema({
         required: true,
         trim: true,
         maxlength: 300
+    },
+    locationCoordinates: {
+        latitude: { type: Number, min: -90, max: 90 },
+        longitude: { type: Number, min: -180, max: 180 },
+        _id: false
     },
     imageUrls: {
         type: [String],

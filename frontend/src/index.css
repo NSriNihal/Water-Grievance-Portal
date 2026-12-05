@@ -208,13 +208,16 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 .form-page-intro > span { color: #9aa8ad; font-size: 8px; }
 .form-card { max-width: 850px; padding: 24px; }
 .portal-form { display: grid; gap: 16px; }
-.portal-form label, .ward-create-form label, .simulation-form label { display: grid; gap: 7px; color: #46636d; font-size: 9px; font-weight: 700; }
-.portal-form input, .portal-form select, .portal-form textarea, .ward-create-form input, .simulation-form input, .simulation-form select, .filter-row select, .assign-control select, .readings-table select { width: 100%; min-height: 39px; padding: 9px 11px; border: 1px solid #dce7e9; border-radius: 4px; outline: none; color: #34545f; background: #fff; font-size: 10px; font-weight: 450; }
+.portal-form label, .ward-create-form label, .simulation-form label, .complaint-ward-assignment label { display: grid; gap: 7px; color: #46636d; font-size: 9px; font-weight: 700; }
+.portal-form input, .portal-form select, .portal-form textarea, .ward-create-form input, .simulation-form input, .simulation-form select, .filter-row select, .assign-control select, .readings-table select, .complaint-ward-assignment select { width: 100%; min-height: 39px; padding: 9px 11px; border: 1px solid #dce7e9; border-radius: 4px; outline: none; color: #34545f; background: #fff; font-size: 10px; font-weight: 450; }
 .portal-form textarea { min-height: 90px; resize: vertical; line-height: 1.55; }
 .portal-form input:focus, .portal-form select:focus, .portal-form textarea:focus, .simulation-form input:focus, .simulation-form select:focus { border-color: #53aab4; box-shadow: 0 0 0 3px #e7f5f6; }
 .portal-form input[type="file"] { padding: 7px; color: #758a91; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .field-note { color: #93a3a8; font-size: 8px; font-weight: 450; line-height: 1.5; }
+.location-detection { display: grid; justify-items: start; gap: 7px; }
+.location-detect-button { min-height: 34px; padding: 0 12px; border: 1px solid #b9d5d9; border-radius: 4px; color: #17647a; background: #f3fafb; font-size: 9px; font-weight: 700; cursor: pointer; }
+.location-detect-button:disabled { opacity: .65; cursor: wait; }
 .optional-label { margin-left: 5px; color: #98a8ad; font-size: 7px; font-weight: 750; letter-spacing: .07em; }
 .form-actions { display: flex; justify-content: flex-end; align-items: center; gap: 20px; padding-top: 8px; border-top: 1px solid #edf1f2; }
 .form-error, .form-success { padding: 10px 12px; border-radius: 4px; font-size: 9px; line-height: 1.5; }
@@ -238,6 +241,7 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 .history-list p strong { color: #4c6a73; font-size: 9px; }
 .history-list p small { margin-top: 5px; color: #92a1a6; font-size: 8px; line-height: 1.5; }
 .status-update-form { margin-top: 10px; padding-top: 20px; border-top: 1px solid #e9eff0; }
+.complaint-ward-assignment { margin-top: 20px; padding-top: 18px; border-top: 1px solid #e9eff0; }
 .image-preview-list { display: flex; gap: 10px; flex-wrap: wrap; }
 .image-preview-list a { color: #15788a; font-size: 9px; }
 .water-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }

@@ -79,7 +79,7 @@ function ComplaintRow({ complaint, onClick }) {
                 <span className={`priority-mark priority-${complaint.priority?.toLowerCase() || "normal"}`} />
                 <div>
                     <strong>{complaint.category}</strong>
-                    <small>{complaint.ward?.wardId || "Ward"} · {complaint.location}</small>
+                    <small>{complaint.ward?.wardId || "Unassigned"} · {complaint.location}</small>
                 </div>
             </div>
             <div className="complaint-row-meta">
@@ -153,14 +153,46 @@ export function DashboardPage({ kind = "citizen" }) {
 
 export function NewComplaintPage() {
     const { token } = useAuth()
-    const { data: wards, loading: wardsLoading, error: wardsError } = usePortalData("/wards", token)
-    const [form, setForm] = useState({ category: categories[0], wardId: "", location: "", description: "" })
+    const [form, setForm] = useState({ category: categories[0], location: "", description: "" })
+    const [locationCoordinates, setLocationCoordinates] = useState(null)
+    const [locationMessage, setLocationMessage] = useState("")
+    const [detectingLocation, setDetectingLocation] = useState(false)
     const [files, setFiles] = useState([])
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState("")
     const [success, setSuccess] = useState("")
 
     const updateField = event => setForm(current => ({ ...current, [event.target.name]: event.target.value }))
+    const detectLocation = () => {
+        if (!navigator.geolocation) {
+            setLocationMessage("Location detection is not supported by this browser. Enter an address instead.")
+            return
+        }
+
+        setDetectingLocation(true)
+        setLocationMessage("Requesting your current location…")
+        navigator.geolocation.getCurrentPosition(
+            position => {
+                setLocationCoordinates({
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude
+                })
+                setLocationMessage("Current location captured.")
+                setDetectingLocation(false)
+            },
+            locationError => {
+                const messages = {
+                    1: "Location permission was denied. Enter an address instead.",
+                    2: "Your location could not be determined. Try again or enter an address.",
+                    3: "Location detection timed out. Try again or enter an address."
+                }
+                setLocationMessage(messages[locationError.code] || "Unable to detect location. Enter an address instead.")
+                setDetectingLocation(false)
+            },
+            { enableHighAccuracy: true, timeout: 10000 }
+        )
+    }
+
     const submit = async event => {
         event.preventDefault()
         setError("")
@@ -169,13 +201,20 @@ export function NewComplaintPage() {
         try {
             const imageUrls = []
             for (const file of files) imageUrls.push(await uploadComplaintImage(file, token))
+            const location = form.location.trim() || (
+                locationCoordinates
+                    ? `GPS coordinates: ${locationCoordinates.latitude}, ${locationCoordinates.longitude}`
+                    : ""
+            )
             await waterRequest("/complaints", {
                 token,
                 method: "POST",
-                body: JSON.stringify({ ...form, imageUrls })
+                body: JSON.stringify({ ...form, location, locationCoordinates, imageUrls })
             })
             setSuccess("Your complaint has been submitted. You can follow updates in My complaints.")
-            setForm({ category: categories[0], wardId: "", location: "", description: "" })
+            setForm({ category: categories[0], location: "", description: "" })
+            setLocationCoordinates(null)
+            setLocationMessage("")
             setFiles([])
             event.target.reset()
         } catch (requestError) {
@@ -187,16 +226,20 @@ export function NewComplaintPage() {
 
     return (
         <PortalShell title="Submit a water complaint" eyebrow="CITIZEN SERVICES">
-            <div className="form-page-intro"><p>Tell us what is happening. Your report will be routed to the responsible ward team.</p><span>Fields marked * are required</span></div>
+            <div className="form-page-intro"><p>Tell us what is happening. An administrator will route reports without a known ward.</p><span>Fields marked * are required</span></div>
             <div className="surface-card form-card">
-                {wardsLoading ? <div className="portal-message">Loading ward list…</div> : null}
-                {wardsError ? <div className="form-error" role="alert">{wardsError}</div> : null}
                 <form className="portal-form" onSubmit={submit}>
-                    <div className="form-grid">
-                        <label>Issue category *<select name="category" value={form.category} onChange={updateField}>{categories.map(category => <option key={category}>{category}</option>)}</select></label>
-                        <label>Ward *<select name="wardId" value={form.wardId} onChange={updateField} required><option value="">Select your ward</option>{(wards || []).map(ward => <option key={ward._id} value={ward.wardId}>{ward.wardId} — {ward.name}</option>)}</select></label>
+                    <label>Issue category *<select name="category" value={form.category} onChange={updateField}>{categories.map(category => <option key={category}>{category}</option>)}</select></label>
+                    <label>Address or landmark {!locationCoordinates && "*"}<input name="location" value={form.location} onChange={updateField} required={!locationCoordinates} maxLength={300} placeholder="Street, landmark, or nearby address" />
+                        <span className="field-note">Enter an address, or use GPS below. No ward selection is needed.</span>
+                    </label>
+                    <div className="location-detection">
+                        <button className="location-detect-button" type="button" onClick={detectLocation} disabled={detectingLocation}>
+                            {detectingLocation ? "Detecting location…" : locationCoordinates ? "Refresh current location" : "Use my current location"}
+                        </button>
+                        {locationCoordinates && <span className="field-note">GPS: {locationCoordinates.latitude.toFixed(6)}, {locationCoordinates.longitude.toFixed(6)}</span>}
+                        {locationMessage && <span className="field-note" role="status">{locationMessage}</span>}
                     </div>
-                    <label>Specific location *<input name="location" value={form.location} onChange={updateField} required maxLength={300} placeholder="Street, landmark, or nearby address" /></label>
                     <label>Description *<textarea name="description" value={form.description} onChange={updateField} required minLength={10} maxLength={2000} rows={5} placeholder="Describe the issue, when it began, and who is affected." /><small className="field-note">Please include at least 10 characters and avoid sharing personal information.</small></label>
                     <label>Photos <span className="optional-label">OPTIONAL · UP TO 3 IMAGES</span><input type="file" accept="image/*" multiple onChange={event => {
                         const selected = Array.from(event.target.files || [])
@@ -206,7 +249,7 @@ export function NewComplaintPage() {
                     }} /><small className="field-note">Images are uploaded through the existing Cloudinary service. Submission works without photos.</small></label>
                     {error && <div className="form-error" role="alert">{error}</div>}
                     {success && <div className="form-success" role="status">{success}</div>}
-                    <div className="form-actions"><Link to="/citizen/dashboard" className="text-link">Cancel</Link><button className="button-primary" disabled={busy || wardsLoading || !(wards || []).length}>{busy ? "Submitting…" : "Submit complaint"} <span>→</span></button></div>
+                    <div className="form-actions"><Link to="/citizen/dashboard" className="text-link">Cancel</Link><button className="button-primary" disabled={busy}>{busy ? "Submitting…" : "Submit complaint"} <span>→</span></button></div>
                 </form>
             </div>
         </PortalShell>
@@ -214,7 +257,8 @@ export function NewComplaintPage() {
 }
 
 export function MyComplaintsPage({ authority = false }) {
-    const { token } = useAuth()
+    const { token, user } = useAuth()
+    const isAdmin = user?.role === "admin"
     const [filters, setFilters] = useState({ wardId: "", category: "", status: "", priority: "" })
     const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)).toString()
     const path = `/complaints${query ? `?${query}` : ""}`
@@ -224,6 +268,8 @@ export function MyComplaintsPage({ authority = false }) {
     const [notes, setNotes] = useState("")
     const [nextStatus, setNextStatus] = useState("")
     const [actionError, setActionError] = useState("")
+    const [assignmentMessage, setAssignmentMessage] = useState("")
+    const [assigningWard, setAssigningWard] = useState(false)
     const [saving, setSaving] = useState(false)
     const currentComplaint = complaints?.find(item => item._id === selected)
 
@@ -247,6 +293,25 @@ export function MyComplaintsPage({ authority = false }) {
         }
     }
 
+    const assignWard = async wardId => {
+        setAssigningWard(true)
+        setActionError("")
+        setAssignmentMessage("")
+        try {
+            await waterRequest(`/complaints/${selected}/ward`, {
+                token,
+                method: "PATCH",
+                body: JSON.stringify({ wardId })
+            })
+            setAssignmentMessage("Complaint assigned to the selected ward.")
+            await reload()
+        } catch (requestError) {
+            setActionError(requestError.message || "Unable to assign complaint to ward")
+        } finally {
+            setAssigningWard(false)
+        }
+    }
+
     const updateFilter = event => setFilters(current => ({ ...current, [event.target.name]: event.target.value }))
     return (
         <PortalShell title={authority ? "Complaint management" : "My complaints"} eyebrow={authority ? "WARD RESPONSE DESK" : "CITIZEN SERVICES"}>
@@ -266,6 +331,7 @@ export function MyComplaintsPage({ authority = false }) {
                         setNextStatus(item.status)
                         setNotes(item.resolutionNotes || "")
                         setActionError("")
+                        setAssignmentMessage("")
                     }} />) : <div className="empty-state"><strong>No complaints match this view</strong><p>New reports and status updates will appear here.</p></div>}
                 </div>
             </LoadingOrError>
@@ -273,12 +339,21 @@ export function MyComplaintsPage({ authority = false }) {
                 <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelected("") }}>
                     <section className="detail-panel" role="dialog" aria-modal="true" aria-labelledby="complaint-detail-title">
                         <button className="modal-close" onClick={() => setSelected("")} aria-label="Close details">×</button>
-                        <span className="page-eyebrow">{currentComplaint.ward?.wardId} · {currentComplaint.priority} PRIORITY</span>
+                        <span className="page-eyebrow">{currentComplaint.ward?.wardId || "UNASSIGNED"} · {currentComplaint.priority} PRIORITY</span>
                         <h2 id="complaint-detail-title">{currentComplaint.category}</h2>
                         <p className="detail-location">{currentComplaint.location}</p>
                         <p className="detail-description">{currentComplaint.description}</p>
                         {currentComplaint.sensorVerified && <div className="form-success">Sensor-Verified · linked to ward sensor readings</div>}
                         {!!currentComplaint.imageUrls?.length && <div className="image-preview-list">{currentComplaint.imageUrls.map(url => <a key={url} href={url} target="_blank" rel="noreferrer">View attached image ↗</a>)}</div>}
+                        {isAdmin && <div className="complaint-ward-assignment">
+                            <label>Route complaint to ward<select value={currentComplaint.ward?._id || ""} disabled={assigningWard || !wards?.length} onChange={event => {
+                                if (event.target.value) assignWard(event.target.value)
+                            }}>
+                                <option value="" disabled>{wards?.length ? "Select a ward" : "Create a ward first"}</option>
+                                {(wards || []).map(ward => <option key={ward._id} value={ward._id}>{ward.wardId} — {ward.name}</option>)}
+                            </select></label>
+                            {assignmentMessage && <div className="form-success" role="status">{assignmentMessage}</div>}
+                        </div>}
                         <div className="history-list"><h3>Complaint history</h3>{(currentComplaint.statusHistory || []).map((item, index) => <div key={`${item.updatedAt}-${index}`}><span className="history-dot" /><p><strong>{item.status}</strong><small>{item.note} · {new Date(item.updatedAt).toLocaleString()}</small></p></div>)}</div>
                         {authority && <form className="portal-form status-update-form" onSubmit={saveStatus}>
                             <h3>Update complaint</h3>

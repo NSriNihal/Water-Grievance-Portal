@@ -91,30 +91,44 @@ export const assignWardAuthority = async (req, res) => {
 
 export const createComplaint = async (req, res) => {
     try {
-        const { category, description, location, imageUrls = [] } = req.body || {}
+        const { category, description, location, locationCoordinates, imageUrls = [] } = req.body || {}
         const wardId = req.body?.wardId
+        const hasCoordinates = locationCoordinates &&
+            typeof locationCoordinates.latitude === "number" &&
+            Number.isFinite(locationCoordinates.latitude) &&
+            locationCoordinates.latitude >= -90 &&
+            locationCoordinates.latitude <= 90 &&
+            typeof locationCoordinates.longitude === "number" &&
+            Number.isFinite(locationCoordinates.longitude) &&
+            locationCoordinates.longitude >= -180 &&
+            locationCoordinates.longitude <= 180
         if (!COMPLAINT_CATEGORIES.includes(category)) return failure(res, 400, "Select a valid complaint category")
         if (typeof description !== "string" || description.trim().length < 10 || description.trim().length > 2000) {
             return failure(res, 400, "Description must be between 10 and 2000 characters")
         }
-        if (typeof location !== "string" || !location.trim() || location.trim().length > 300) {
-            return failure(res, 400, "Provide a valid location")
+        if (locationCoordinates && !hasCoordinates) {
+            return failure(res, 400, "Provide valid location coordinates")
+        }
+        const normalizedLocation = typeof location === "string" ? location.trim() : ""
+        if ((!normalizedLocation && !hasCoordinates) || normalizedLocation.length > 300) {
+            return failure(res, 400, "Provide an address or detect your current location")
         }
         if (!Array.isArray(imageUrls) || imageUrls.length > 3 || imageUrls.some(url =>
             typeof url !== "string" || !isHttpUrl(url)
         )) {
             return failure(res, 400, "Up to three valid image URLs are allowed")
         }
-        const ward = await getWard(wardId)
-        if (!ward) return failure(res, 400, "Select an existing ward")
+        const ward = wardId ? await getWard(wardId) : null
+        if (wardId && !ward) return failure(res, 400, "Select an existing ward")
         const priority = category === "Contaminated Water" ? "Critical" :
             category === "No Water Supply" ? "High" : "Normal"
         const complaint = await Complaint.create({
             createdBy: req.userId,
-            ward: ward._id,
+            ward: ward?._id || null,
             category,
             description: description.trim(),
-            location: location.trim(),
+            location: normalizedLocation || `GPS coordinates: ${locationCoordinates.latitude}, ${locationCoordinates.longitude}`,
+            locationCoordinates: hasCoordinates ? locationCoordinates : undefined,
             imageUrls,
             priority,
             statusHistory: [{ status: "Pending", note: "Complaint submitted", updatedBy: req.userId }]
@@ -126,6 +140,25 @@ export const createComplaint = async (req, res) => {
         return res.status(201).json({ success: true, data: complaint })
     } catch (error) {
         return failure(res, 500, "Unable to submit complaint")
+    }
+}
+
+export const assignComplaintWard = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) return failure(res, 400, "Invalid complaint ID")
+        const ward = await getWard(req.body?.wardId)
+        if (!ward) return failure(res, 400, "Select an existing ward")
+        const complaint = await Complaint.findById(req.params.id)
+        if (!complaint) return failure(res, 404, "Complaint not found")
+        complaint.ward = ward._id
+        await complaint.save()
+        await complaint.populate([
+            { path: "ward", select: "wardId name" },
+            { path: "createdBy", select: "fullName email" }
+        ])
+        return res.json({ success: true, data: complaint })
+    } catch (error) {
+        return failure(res, 500, "Unable to assign complaint to ward")
     }
 }
 
@@ -184,7 +217,7 @@ export const updateComplaint = async (req, res) => {
         if (!complaint) return failure(res, 404, "Complaint not found")
         if (req.userRole === "authority") {
             const wards = await getStaffWardIds(req)
-            if (!wards.some(id => id.toString() === complaint.ward.toString())) {
+            if (!complaint.ward || !wards.some(id => id.toString() === complaint.ward.toString())) {
                 return failure(res, 403, "This complaint is outside your assigned wards")
             }
         } else if (req.userRole !== "admin") {

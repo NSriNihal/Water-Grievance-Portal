@@ -3,6 +3,7 @@ import isAuth from "../middlewares/isAuth.js"
 import { requireRole } from "../middlewares/requireRole.js"
 import {
     assignWardAuthority,
+    assignComplaintWard,
     createComplaint,
     createWard,
     getAuthorityOptions,
@@ -34,6 +35,7 @@ router.put("/users/:id/role", isAuth, requireRole("admin"), setUserRole)
 
 router.get("/complaints", isAuth, listComplaints)
 router.post("/complaints", isAuth, requireRole(...citizenRoles), createComplaint)
+router.patch("/complaints/:id/ward", isAuth, requireRole("admin"), assignComplaintWard)
 router.patch("/complaints/:id", isAuth, requireRole(...staffRoles), updateComplaint)
 
 router.get("/sensor-readings", isAuth, requireRole(...staffRoles), listSensorReadings)

@@ -66,7 +66,14 @@ The frontend is served at `http://localhost:5173`. `VITE_API_URL` may be a backe
   ```
 
 - An administrator can promote a citizen to `authority`, create wards, and assign each ward to an authority from the portal.
+- To provision a GHMC worker, first create their account at `/register` or have them register, then sign in as an admin and set their role to `Authority` at `/admin/users`. Create wards and assign the worker at `/admin/wards`. Authority accounts can sign in at `/login` and see complaints routed to their assigned wards. Admin accounts can view all complaints at `/admin/complaints`.
 - Existing legacy `user` accounts can sign in as citizens. Legacy delivery roles remain in the database model for compatibility with the retained API modules.
+
+The first admin must be bootstrapped by updating a registered user's `role` to `admin` in MongoDB (see above). Public registration always creates a citizen account.
+
+## Complaint locations and routing
+
+Citizens can enter an address/landmark or allow the browser to capture GPS coordinates. GPS permission is optional; the form works with an address instead. GPS coordinates do not automatically identify a ward because the app has no ward-boundary or reverse-geocoding dataset. Reports submitted without a ward are visible to admins as unassigned; an admin can route a report to a ward from its complaint details. Assigned ward authorities then see it in their complaint list.
 
 ## Water API
 
@@ -81,6 +88,7 @@ All authenticated endpoints use the existing JWT bearer token or auth cookie. Wa
 | `GET` | `/api/water/wards/:wardId/status` | Authenticated |
 | `GET` | `/api/water/complaints` | Citizen sees own; authority sees assigned wards; admin sees all |
 | `POST` | `/api/water/complaints` | Citizen |
+| `PATCH` | `/api/water/complaints/:id/ward` | Admin |
 | `PATCH` | `/api/water/complaints/:id` | Authority for assigned wards, admin |
 | `GET` | `/api/water/users` | Admin |
 | `PUT` | `/api/water/users/:id/role` | Admin |
