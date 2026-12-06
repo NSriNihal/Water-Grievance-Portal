@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom"
+import WaterSupplyCycle from "../../components/mana/WaterSupplyCycle"
 
 function LandingPage() {
     return (
@@ -34,25 +35,9 @@ function LandingPage() {
                         </div>
                     </div>
 
-                    <div className="hero-art" aria-label="Illustration of connected water monitoring">
+                    <div className="hero-art" aria-label="Interactive illustration of connected water supply cycle">
                         <div className="art-topline"><span>WARD WATER NETWORK</span><span className="live-label"><i /> LIVE PLATFORM</span></div>
-                        <div className="water-illustration">
-                            <div className="water-orbit orbit-one" />
-                            <div className="water-orbit orbit-two" />
-                            <div className="water-drop">
-                                <svg viewBox="0 0 128 160" fill="none" aria-hidden="true">
-                                    <path d="M64 8C48 34 19 67 19 97a45 45 0 0 0 90 0C109 67 80 34 64 8Z" fill="url(#drop)" />
-                                    <path d="M43 101c3.4 11 11.6 17 24 18" stroke="white" strokeOpacity=".8" strokeWidth="5" strokeLinecap="round" />
-                                    <defs><linearGradient id="drop" x1="20" y1="8" x2="109" y2="144"><stop stopColor="#52D4D0" /><stop offset="1" stopColor="#1675A5" /></linearGradient></defs>
-                                </svg>
-                            </div>
-                            <div className="art-node node-top"><span>01</span><strong>SUPPLY</strong><small>Ward visibility</small></div>
-                            <div className="art-node node-left"><span>02</span><strong>QUALITY</strong><small>Water readings</small></div>
-                            <div className="art-node node-right"><span>03</span><strong>RESPONSE</strong><small>Grievance tracking</small></div>
-                            <div className="art-connector connector-one" />
-                            <div className="art-connector connector-two" />
-                            <div className="art-connector connector-three" />
-                        </div>
+                        <WaterSupplyCycle />
                         <div className="art-caption"><span>01—03</span><span>FROM CITIZEN VOICE TO FIELD RESPONSE</span></div>
                     </div>
                 </section>
