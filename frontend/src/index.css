@@ -112,6 +112,10 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 .auth-panel-heading h2 { margin: 0; color: #193d4a; font-size: 27px; font-weight: 600; letter-spacing: -.04em; }
 .auth-panel-heading > p:last-child { margin: 9px 0 0; color: #7f939b; font-size: 11px; line-height: 1.6; }
 .auth-form { margin-top: 29px; }
+.auth-role-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 22px; padding: 4px; border: 1px solid #d9e7eb; border-radius: 10px; background: #f3f8f9; }
+.auth-role-tab { padding: 9px 8px; border: 0; border-radius: 7px; background: transparent; color: #52707a; font-size: 11px; font-weight: 600; cursor: pointer; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
+.auth-role-tab:hover { color: #193d4a; }
+.auth-role-tab.active { background: #147c8e; color: white; box-shadow: 0 2px 8px rgba(20, 124, 142, .2); }
 .auth-submit { width: 100%; margin-top: 5px; }
 .auth-switch { margin-top: 23px; color: #7f9298; text-align: center; font-size: 10px; }
 .auth-switch a { color: #147c8e; font-weight: 750; }
@@ -293,6 +297,35 @@ button:disabled { cursor: not-allowed; opacity: .65; }
 .iot-api-note p { margin: 7px 0 0; color: #738a91; font-size: 9px; line-height: 1.6; }
 .iot-api-note code { padding: 2px 4px; border-radius: 3px; color: #2f6873; background: #e0eeee; font-size: 8px; }
 .user-table select { min-height: 30px; padding: 5px 7px; font-size: 8px; }
+.topbar-actions { display: flex; align-items: center; gap: 10px; }
+.notif-wrap { position: relative; }
+.notif-button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border: 1px solid #d9e7eb; border-radius: 6px; background: #fff; color: #2b5461; font-size: 10px; font-weight: 600; cursor: pointer; }
+.notif-badge { padding: 1px 6px; border-radius: 999px; background: #c94a3f; color: #fff; font-size: 9px; font-weight: 700; }
+.notif-dropdown { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; width: min(340px, 86vw); max-height: 380px; overflow-y: auto; border: 1px solid #d9e7eb; border-radius: 8px; background: #fff; box-shadow: 0 12px 30px rgba(17, 51, 63, .14); padding: 12px; }
+.notif-header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #edf1f2; margin-bottom: 8px; }
+.notif-list { display: grid; gap: 6px; }
+.notif-item { display: grid; gap: 3px; text-align: left; padding: 9px; border: 1px solid #edf1f2; border-radius: 6px; background: #fafcfc; cursor: pointer; }
+.notif-item.unread { border-color: #9ed3d6; background: #eef8f8; }
+.notif-item strong { color: #264d59; font-size: 10px; }
+.notif-item small { color: #5f7a84; font-size: 9px; line-height: 1.4; }
+.notif-item span { color: #8da0a6; font-size: 8px; }
+.overdue-tag { display: inline-block; padding: 3px 6px; border-radius: 4px; background: #fdecec; color: #b53a30; font-size: 8px; font-weight: 750; letter-spacing: .04em; }
+.report-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.chart-card { padding: 15px; border: 1px solid #e3ebed; border-radius: 6px; background: #fff; }
+.chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 10px; color: #345661; }
+.chart-header span { color: #6c858e; font-size: 9px; }
+.trend-svg { width: 100%; height: 110px; display: block; background: #fafcfc; border-radius: 4px; }
+.city-map-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.city-map-node { display: grid; gap: 5px; padding: 13px; border: 1px solid #e3ebed; border-left: 4px solid #8ea3aa; border-radius: 6px; background: #fff; font-size: 10px; color: #365964; }
+.city-map-node.quality-normal { border-left-color: #2c9b8f; }
+.city-map-node.quality-unsafe { border-left-color: #c94a3f; background: #fff9f8; }
+.city-map-top { display: flex; justify-content: space-between; align-items: center; }
+.ward-admin-controls { display: grid; gap: 8px; }
+.ward-action-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.status-unsafe { background: #fdecec; color: #b53a30; }
+.status-normal { background: #e6f6f3; color: #19786b; }
+.status-no-data { background: #f0f4f5; color: #6d838a; }
 
 @media (max-width: 1000px) {
   .landing-page { padding: 0 5%; }
@@ -353,6 +386,7 @@ button:disabled { cursor: not-allowed; opacity: .65; }
   .ward-monitor-card { grid-template-columns: 1fr 1fr; }
   .ward-monitor-title, .assign-control { grid-column: span 2; }
   .iot-intro { align-items: flex-start; flex-direction: column; }
+  .charts-grid { grid-template-columns: 1fr; }
   .simulation-form { grid-template-columns: 1fr 1fr; }
   .simulation-form .button-primary { grid-column: span 2; }
   .readings-table { min-width: 730px; }

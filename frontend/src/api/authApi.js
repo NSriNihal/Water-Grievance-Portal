@@ -8,6 +8,7 @@ const AUTH_ERROR_PATTERNS = [
     /token not found/i,
     /token not verified/i,
     /token expired/i,
+    /invalid or expired token/i,
     /jwt expired/i,
     /verifytoken error/i,
     /isauth error/i
@@ -116,19 +117,31 @@ export const buildAuthHeaders = (token, headers = {}) => {
 }
 
 export const requestJson = async (path, { token, headers, ...options } = {}) => {
-    const response = await fetch(apiUrl(path), {
-        credentials: "include",
-        ...options,
-        headers: buildAuthHeaders(token, {
-            ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
-            ...headers
+    let response
+    try {
+        response = await fetch(apiUrl(path), {
+            credentials: "include",
+            ...options,
+            headers: buildAuthHeaders(token, {
+                ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+                ...headers
+            })
         })
-    })
+    } catch {
+        const error = new Error("Unable to reach the Mana Neeru server. Please ensure the backend server is running and try again.")
+        error.isNetworkError = true
+        throw error
+    }
 
     const data = await response.json().catch(() => ({}))
 
     if (!response.ok) {
-        const error = new Error(data.message || "Request failed")
+        const fallbackByStatus = {
+            401: "Invalid credentials or expired session. Please sign in again.",
+            403: "You do not have permission to perform this action.",
+            503: "Database or service is temporarily unavailable. Please try again shortly."
+        }
+        const error = new Error(data.message || fallbackByStatus[response.status] || "Request failed")
         error.status = response.status
         error.data = data
         throw error

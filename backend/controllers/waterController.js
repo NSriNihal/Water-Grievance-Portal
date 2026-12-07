@@ -1,16 +1,19 @@
 import mongoose from "mongoose"
+import bcrypt from "bcryptjs"
 import { timingSafeEqual } from "crypto"
 import User from "../models/userModel.js"
 import Ward from "../models/wardModel.js"
 import Complaint, { COMPLAINT_CATEGORIES, COMPLAINT_STATUSES } from "../models/complaintModel.js"
 import SensorReading from "../models/sensorReadingModel.js"
 import WaterStatus from "../models/waterStatusModel.js"
+import Notification from "../models/notificationModel.js"
+import AuditLog from "../models/auditLogModel.js"
 
 const activeStatuses = ["Pending", "Acknowledged", "In Progress"]
 const staffRoles = ["admin", "authority"]
 const priorities = ["Normal", "High", "Critical"]
 
-const failure = (res, status, message) => res.status(status).json({ success: false, message })
+const failure = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra })
 const isStaff = role => staffRoles.includes(role)
 const isCitizen = role => role === "citizen" || role === "user"
 const isHttpUrl = value => {
@@ -18,6 +21,41 @@ const isHttpUrl = value => {
         return ["http:", "https:"].includes(new URL(value).protocol)
     } catch {
         return false
+    }
+}
+
+const computeSlaDueAt = (priority, wardSlaHours = 24) => {
+    const hours = priority === "Critical" ? 6 : priority === "High" ? 12 : (Number(wardSlaHours) || 24)
+    return new Date(Date.now() + hours * 60 * 60 * 1000)
+}
+
+const getSensorHealth = (waterStatus) => {
+    if (!waterStatus?.updatedAt) return "No Sensor"
+    const ageMs = Date.now() - new Date(waterStatus.updatedAt).getTime()
+    return ageMs <= 60 * 60 * 1000 ? "Online" : "Stale"
+}
+
+const getQualityLabel = (waterStatus) => {
+    if (!waterStatus) return "No Data"
+    if (waterStatus.qualityStatus === "Needs Review" || waterStatus.supplyStatus === "Disrupted") return "Unsafe"
+    return "Normal"
+}
+
+const recordAudit = async ({ actor = null, actorRole = "system", action, targetType, targetId = "", details = "" }) => {
+    try {
+        await AuditLog.create({ actor, actorRole, action, targetType, targetId: String(targetId || ""), details })
+    } catch {
+        // Audit logging must not block primary operations
+    }
+}
+
+const notifyUsers = async (userIds, payload) => {
+    try {
+        const uniqueIds = [...new Set((userIds || []).filter(Boolean).map(id => id.toString()))]
+        if (!uniqueIds.length) return
+        await Notification.insertMany(uniqueIds.map(user => ({ user, ...payload })))
+    } catch {
+        // Notification failure must not block primary operations
     }
 }
 
@@ -37,17 +75,39 @@ const getStaffWardIds = async req => {
 
 export const getWards = async (req, res) => {
     try {
-        const wards = await Ward.find()
-            .populate("assignedAuthority", "fullName email")
+        const filter = req.userRole === "authority" ? { assignedAuthority: req.userId } : {}
+        const wards = await Ward.find(filter)
+            .populate("assignedAuthority", "fullName email isActive")
             .sort({ wardId: 1 })
-        const statuses = await WaterStatus.find({ ward: { $in: wards.map(ward => ward._id) } })
+        const wardIds = wards.map(ward => ward._id)
+        const now = new Date()
+        const [statuses, activeCounts, overdueCounts] = await Promise.all([
+            WaterStatus.find({ ward: { $in: wardIds } }),
+            Complaint.aggregate([
+                { $match: { ward: { $in: wardIds }, status: { $in: activeStatuses } } },
+                { $group: { _id: "$ward", count: { $sum: 1 } } }
+            ]),
+            Complaint.aggregate([
+                { $match: { ward: { $in: wardIds }, status: { $in: activeStatuses }, slaDueAt: { $lt: now } } },
+                { $group: { _id: "$ward", count: { $sum: 1 } } }
+            ])
+        ])
         const statusByWard = new Map(statuses.map(status => [status.ward.toString(), status]))
+        const activeByWard = new Map(activeCounts.map(item => [item._id.toString(), item.count]))
+        const overdueByWard = new Map(overdueCounts.map(item => [item._id.toString(), item.count]))
         return res.json({
             success: true,
-            data: wards.map(ward => ({
-                ...ward.toObject(),
-                waterStatus: statusByWard.get(ward._id.toString()) || null
-            }))
+            data: wards.map(ward => {
+                const waterStatus = statusByWard.get(ward._id.toString()) || null
+                return {
+                    ...ward.toObject(),
+                    waterStatus,
+                    activeComplaints: activeByWard.get(ward._id.toString()) || 0,
+                    overdueComplaints: overdueByWard.get(ward._id.toString()) || 0,
+                    sensorHealth: getSensorHealth(waterStatus),
+                    qualityLabel: getQualityLabel(waterStatus)
+                }
+            })
         })
     } catch (error) {
         return failure(res, 500, "Unable to load wards")
@@ -58,10 +118,27 @@ export const createWard = async (req, res) => {
     try {
         const wardId = typeof req.body?.wardId === "string" ? req.body.wardId.trim().toUpperCase() : ""
         const name = typeof req.body?.name === "string" ? req.body.name.trim() : ""
+        const slaHours = req.body?.slaHours != null ? Number(req.body.slaHours) : 24
+        const lat = req.body?.coordinates?.latitude
+        const lng = req.body?.coordinates?.longitude
         if (!/^[A-Z0-9-]{2,12}$/.test(wardId) || !name || name.length > 100) {
             return failure(res, 400, "Provide a valid ward ID and name")
         }
-        const ward = await Ward.create({ wardId, name })
+        if (!Number.isFinite(slaHours) || slaHours < 1 || slaHours > 720) {
+            return failure(res, 400, "SLA hours must be between 1 and 720")
+        }
+        const coordinates = (typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng))
+            ? { latitude: lat, longitude: lng }
+            : undefined
+        const ward = await Ward.create({ wardId, name, slaHours, ...(coordinates ? { coordinates } : {}) })
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "WARD_CREATED",
+            targetType: "Ward",
+            targetId: ward.wardId,
+            details: `Created ward ${ward.wardId} (${ward.name})`
+        })
         return res.status(201).json({ success: true, data: ward })
     } catch (error) {
         if (error.code === 11000) return failure(res, 409, "That ward ID already exists")
@@ -73,6 +150,7 @@ export const assignWardAuthority = async (req, res) => {
     try {
         const ward = await getWard(req.params.wardId)
         if (!ward) return failure(res, 404, "Ward not found")
+        const previousAuthorityId = ward.assignedAuthority?.toString() || null
         const { authorityId } = req.body || {}
         let authority = null
         if (authorityId) {
@@ -82,7 +160,33 @@ export const assignWardAuthority = async (req, res) => {
         }
         ward.assignedAuthority = authority?._id || null
         await ward.save()
-        await ward.populate("assignedAuthority", "fullName email")
+
+        if (previousAuthorityId && previousAuthorityId !== authority?._id?.toString()) {
+            const otherWard = await Ward.findOne({ assignedAuthority: previousAuthorityId }).select("_id")
+            await User.findByIdAndUpdate(previousAuthorityId, { ward: otherWard?._id || null })
+        }
+        if (authority) {
+            authority.ward = ward._id
+            await authority.save()
+        }
+
+        await ward.populate("assignedAuthority", "fullName email isActive")
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "WARD_AUTHORITY_ASSIGNED",
+            targetType: "Ward",
+            targetId: ward.wardId,
+            details: authority ? `Assigned ${authority.email} to ${ward.wardId}` : `Cleared authority assignment for ${ward.wardId}`
+        })
+        if (authority) {
+            await notifyUsers([authority._id], {
+                ward: ward._id,
+                type: "system",
+                title: `Assigned to ${ward.wardId}`,
+                message: `You have been assigned as Water Authority for ${ward.wardId} (${ward.name}).`
+            })
+        }
         return res.json({ success: true, data: ward })
     } catch (error) {
         return failure(res, 500, "Unable to assign ward authority")
@@ -120,8 +224,27 @@ export const createComplaint = async (req, res) => {
         }
         const ward = wardId ? await getWard(wardId) : null
         if (wardId && !ward) return failure(res, 400, "Select an existing ward")
+        if (ward && ward.isActive === false) return failure(res, 400, "Selected ward is currently deactivated")
+
+        if (!req.body?.confirmDuplicate) {
+            const since = new Date(Date.now() - 24 * 60 * 60 * 1000)
+            const duplicate = await Complaint.findOne({
+                createdBy: req.userId,
+                category,
+                status: { $in: activeStatuses },
+                createdAt: { $gte: since }
+            }).select("_id category location status createdAt")
+            if (duplicate) {
+                return failure(res, 409, "You already have an active complaint in this category from the last 24 hours.", {
+                    duplicateDetected: true,
+                    existingComplaint: duplicate
+                })
+            }
+        }
+
         const priority = category === "Contaminated Water" ? "Critical" :
             category === "No Water Supply" ? "High" : "Normal"
+        const slaDueAt = computeSlaDueAt(priority, ward?.slaHours)
         const complaint = await Complaint.create({
             createdBy: req.userId,
             ward: ward?._id || null,
@@ -131,12 +254,30 @@ export const createComplaint = async (req, res) => {
             locationCoordinates: hasCoordinates ? locationCoordinates : undefined,
             imageUrls,
             priority,
+            slaDueAt,
             statusHistory: [{ status: "Pending", note: "Complaint submitted", updatedBy: req.userId }]
         })
         await complaint.populate([
             { path: "ward", select: "wardId name" },
             { path: "createdBy", select: "fullName email" }
         ])
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "COMPLAINT_CREATED",
+            targetType: "Complaint",
+            targetId: complaint._id,
+            details: `${category} submitted at ${complaint.location}`
+        })
+        if (ward?.assignedAuthority) {
+            await notifyUsers([ward.assignedAuthority], {
+                ward: ward._id,
+                complaint: complaint._id,
+                type: "complaint_update",
+                title: `New ${priority} complaint in ${ward.wardId}`,
+                message: `${category} reported at ${complaint.location}.`
+            })
+        }
         return res.status(201).json({ success: true, data: complaint })
     } catch (error) {
         return failure(res, 500, "Unable to submit complaint")
@@ -150,12 +291,36 @@ export const assignComplaintWard = async (req, res) => {
         if (!ward) return failure(res, 400, "Select an existing ward")
         const complaint = await Complaint.findById(req.params.id)
         if (!complaint) return failure(res, 404, "Complaint not found")
+        if (ward.isActive === false) return failure(res, 400, "Cannot route complaints to a deactivated ward")
         complaint.ward = ward._id
+        if (activeStatuses.includes(complaint.status) && !complaint.slaDueAt) {
+            complaint.slaDueAt = computeSlaDueAt(complaint.priority, ward.slaHours)
+        }
+        complaint.statusHistory.push({
+            status: complaint.status,
+            note: `Routed to ${ward.wardId} (${ward.name})`,
+            updatedBy: req.userId
+        })
         await complaint.save()
         await complaint.populate([
             { path: "ward", select: "wardId name" },
             { path: "createdBy", select: "fullName email" }
         ])
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "COMPLAINT_ROUTED",
+            targetType: "Complaint",
+            targetId: complaint._id,
+            details: `Assigned complaint to ward ${ward.wardId}`
+        })
+        await notifyUsers([complaint.createdBy?._id, ward.assignedAuthority], {
+            ward: ward._id,
+            complaint: complaint._id,
+            type: "complaint_update",
+            title: `Complaint routed to ${ward.wardId}`,
+            message: `${complaint.category} at ${complaint.location} was assigned to ${ward.wardId}.`
+        })
         return res.json({ success: true, data: complaint })
     } catch (error) {
         return failure(res, 500, "Unable to assign complaint to ward")
@@ -189,7 +354,7 @@ export const listComplaints = async (req, res) => {
             const ward = await getWard(req.query.wardId)
             if (!ward) return res.json({ success: true, data: [] })
             if (Array.isArray(filter.ward?.$in) && !filter.ward.$in.some(id => id.toString() === ward._id.toString())) {
-                return res.json({ success: true, data: [] })
+                return failure(res, 403, "Access denied: this ward is not assigned to your account")
             }
             filter.ward = ward._id
         }
@@ -225,6 +390,11 @@ export const updateComplaint = async (req, res) => {
         }
         complaint.status = status
         complaint.resolutionNotes = resolutionNotes.trim()
+        if (status === "Resolved") {
+            complaint.resolvedAt = new Date()
+        } else {
+            complaint.resolvedAt = null
+        }
         if (["Resolved", "Rejected"].includes(status)) complaint.activeSensorIncident = false
         complaint.statusHistory.push({
             status,
@@ -237,42 +407,234 @@ export const updateComplaint = async (req, res) => {
             { path: "createdBy", select: "fullName email" },
             { path: "statusHistory.updatedBy", select: "fullName" }
         ])
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "COMPLAINT_UPDATED",
+            targetType: "Complaint",
+            targetId: complaint._id,
+            details: `Status -> ${status}${resolutionNotes.trim() ? `: ${resolutionNotes.trim().slice(0, 120)}` : ""}`
+        })
+        if (complaint.createdBy?._id) {
+            await notifyUsers([complaint.createdBy._id], {
+                ward: complaint.ward?._id || null,
+                complaint: complaint._id,
+                type: "complaint_update",
+                title: `Complaint ${status}`,
+                message: `${complaint.category} is now ${status}.${resolutionNotes.trim() ? ` Remark: ${resolutionNotes.trim()}` : ""}`
+            })
+        }
         return res.json({ success: true, data: complaint })
     } catch (error) {
         return failure(res, 500, "Unable to update complaint")
     }
 }
 
+export const submitComplaintFeedback = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) return failure(res, 400, "Invalid complaint ID")
+        const complaint = await Complaint.findById(req.params.id).populate("ward", "wardId name assignedAuthority slaHours")
+        if (!complaint) return failure(res, 404, "Complaint not found")
+        if (!complaint.createdBy || complaint.createdBy.toString() !== req.userId) {
+            return failure(res, 403, "You can only submit feedback on your own complaints")
+        }
+        if (complaint.status !== "Resolved") {
+            return failure(res, 400, "Feedback can only be submitted after a complaint is marked Resolved")
+        }
+
+        const { rating, comment = "", unresolved = false } = req.body || {}
+        const numericRating = rating != null && rating !== "" ? Number(rating) : null
+        if (numericRating !== null && (!Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5)) {
+            return failure(res, 400, "Rating must be a whole number from 1 to 5")
+        }
+        if (typeof comment !== "string" || comment.length > 1000) {
+            return failure(res, 400, "Feedback comment must be 1000 characters or fewer")
+        }
+
+        complaint.citizenFeedback = {
+            rating: numericRating,
+            comment: comment.trim(),
+            unresolvedReopen: Boolean(unresolved),
+            submittedAt: new Date()
+        }
+
+        if (unresolved) {
+            complaint.status = "Pending"
+            complaint.resolvedAt = null
+            complaint.slaDueAt = computeSlaDueAt(complaint.priority, complaint.ward?.slaHours)
+            complaint.statusHistory.push({
+                status: "Pending",
+                note: comment.trim()
+                    ? `Reopened by citizen (unresolved): ${comment.trim()}`
+                    : "Reopened by citizen as unresolved",
+                updatedBy: req.userId
+            })
+        } else {
+            complaint.statusHistory.push({
+                status: "Resolved",
+                note: `Citizen feedback submitted${numericRating ? ` (${numericRating}/5)` : ""}${comment.trim() ? `: ${comment.trim()}` : ""}`,
+                updatedBy: req.userId
+            })
+        }
+
+        await complaint.save()
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: unresolved ? "COMPLAINT_REOPENED" : "COMPLAINT_FEEDBACK",
+            targetType: "Complaint",
+            targetId: complaint._id,
+            details: unresolved ? "Citizen reopened resolved complaint" : `Rating: ${numericRating ?? "none"}`
+        })
+
+        if (unresolved && complaint.ward?.assignedAuthority) {
+            await notifyUsers([complaint.ward.assignedAuthority], {
+                ward: complaint.ward._id,
+                complaint: complaint._id,
+                type: "complaint_update",
+                title: `Complaint reopened in ${complaint.ward.wardId}`,
+                message: `Citizen reported ${complaint.category} at ${complaint.location} as unresolved.`
+            })
+        }
+
+        return res.json({ success: true, data: complaint })
+    } catch (error) {
+        return failure(res, 500, "Unable to save feedback")
+    }
+}
+
 export const getDashboard = async (req, res) => {
     try {
         let complaintFilter = {}
+        let staffWardIds = null
         if (isCitizen(req.userRole)) complaintFilter.createdBy = req.userId
-        else if (req.userRole === "authority") complaintFilter.ward = { $in: await getStaffWardIds(req) }
-        else if (!isStaff(req.userRole)) return failure(res, 403, "You do not have permission to view this dashboard")
+        else if (req.userRole === "authority") {
+            staffWardIds = await getStaffWardIds(req)
+            complaintFilter.ward = { $in: staffWardIds }
+        } else if (!isStaff(req.userRole)) return failure(res, 403, "You do not have permission to view this dashboard")
 
-        const [total, pending, resolved, critical, recentComplaints] = await Promise.all([
+        const now = new Date()
+        const [
+            total,
+            pending,
+            pendingCount,
+            acknowledgedCount,
+            inProgressCount,
+            resolved,
+            critical,
+            overdueCount,
+            leakageCount,
+            noSupplyCount,
+            recentComplaints,
+            resolvedDocs,
+            unreadNotifications
+        ] = await Promise.all([
             Complaint.countDocuments(complaintFilter),
-            Complaint.countDocuments({ ...complaintFilter, status: { $in: ["Pending", "Acknowledged", "In Progress"] } }),
+            Complaint.countDocuments({ ...complaintFilter, status: { $in: activeStatuses } }),
+            Complaint.countDocuments({ ...complaintFilter, status: "Pending" }),
+            Complaint.countDocuments({ ...complaintFilter, status: "Acknowledged" }),
+            Complaint.countDocuments({ ...complaintFilter, status: "In Progress" }),
             Complaint.countDocuments({ ...complaintFilter, status: "Resolved" }),
             Complaint.countDocuments({ ...complaintFilter, priority: "Critical", status: { $in: activeStatuses } }),
+            Complaint.countDocuments({ ...complaintFilter, status: { $in: activeStatuses }, slaDueAt: { $lt: now } }),
+            Complaint.countDocuments({ ...complaintFilter, category: "Water Leakage" }),
+            Complaint.countDocuments({ ...complaintFilter, category: "No Water Supply" }),
             Complaint.find(complaintFilter)
                 .populate("ward", "wardId name")
                 .populate("createdBy", "fullName")
                 .sort({ createdAt: -1 })
-                .limit(6)
+                .limit(6),
+            Complaint.find({ ...complaintFilter, status: "Resolved", resolvedAt: { $ne: null } })
+                .select("createdAt resolvedAt ward")
+                .limit(500),
+            Notification.countDocuments({ user: req.userId, isRead: false })
         ])
+
+        const avgResolutionHours = resolvedDocs.length
+            ? Number((resolvedDocs.reduce((sum, item) => sum + Math.max(0, new Date(item.resolvedAt) - new Date(item.createdAt)), 0) / resolvedDocs.length / (1000 * 60 * 60)).toFixed(1))
+            : null
+
         const wardFilter = req.userRole === "authority" ? { assignedAuthority: req.userId } : {}
-        const wards = await Ward.find(wardFilter).populate("assignedAuthority", "fullName")
+        const wards = await Ward.find(wardFilter).populate("assignedAuthority", "fullName email isActive").sort({ wardId: 1 })
         const wardStats = await Promise.all(wards.map(async ward => {
-            const [complaintCount, waterStatus] = await Promise.all([
+            const [complaintCount, activeCount, overdueWardCount, resolvedWardCount, waterStatus] = await Promise.all([
                 Complaint.countDocuments({ ...complaintFilter, ward: ward._id }),
+                Complaint.countDocuments({ ...complaintFilter, ward: ward._id, status: { $in: activeStatuses } }),
+                Complaint.countDocuments({ ...complaintFilter, ward: ward._id, status: { $in: activeStatuses }, slaDueAt: { $lt: now } }),
+                Complaint.countDocuments({ ...complaintFilter, ward: ward._id, status: "Resolved" }),
                 WaterStatus.findOne({ ward: ward._id })
             ])
-            return { ward, complaintCount, waterStatus }
+            const wardResolved = resolvedDocs.filter(item => item.ward?.toString() === ward._id.toString())
+            const wardAvgHours = wardResolved.length
+                ? Number((wardResolved.reduce((s, item) => s + Math.max(0, new Date(item.resolvedAt) - new Date(item.createdAt)), 0) / wardResolved.length / (1000 * 60 * 60)).toFixed(1))
+                : null
+            return {
+                ward,
+                complaintCount,
+                activeCount,
+                overdueCount: overdueWardCount,
+                resolvedCount: resolvedWardCount,
+                avgResolutionHours: wardAvgHours,
+                sensorHealth: getSensorHealth(waterStatus),
+                qualityLabel: getQualityLabel(waterStatus),
+                waterStatus
+            }
         }))
+
+        let recentReadings = []
+        let iotAlertCount = 0
+        if (isStaff(req.userRole)) {
+            const readingFilter = req.userRole === "authority" ? { ward: { $in: staffWardIds } } : {}
+            ;[recentReadings, iotAlertCount] = await Promise.all([
+                SensorReading.find(readingFilter)
+                    .populate("ward", "wardId name")
+                    .sort({ observedAt: -1 })
+                    .limit(5),
+                SensorReading.countDocuments({ ...readingFilter, deviceStatus: "ALERT" })
+            ])
+        }
+
+        let totalCitizens = null
+        let totalAuthorities = null
+        if (req.userRole === "admin") {
+            ;[totalCitizens, totalAuthorities] = await Promise.all([
+                User.countDocuments({ role: { $in: ["citizen", "user"] } }),
+                User.countDocuments({ role: "authority" })
+            ])
+        }
+
+        const hasRecentLiveEsp32 = wardStats.some(({ waterStatus }) =>
+            waterStatus &&
+            waterStatus.source === "esp32" &&
+            waterStatus.isSimulated === false &&
+            waterStatus.updatedAt &&
+            (Date.now() - new Date(waterStatus.updatedAt).getTime()) <= 60 * 60 * 1000
+        )
+
         return res.json({
             success: true,
-            data: { total, pending, resolved, critical, recentComplaints, wardStats }
+            data: {
+                total,
+                pending,
+                pendingCount,
+                acknowledgedCount,
+                inProgressCount,
+                resolved,
+                critical,
+                overdueCount,
+                avgResolutionHours,
+                leakageCount,
+                noSupplyCount,
+                recentComplaints,
+                wardStats,
+                recentReadings,
+                iotAlertCount,
+                iotMode: hasRecentLiveEsp32 ? "LIVE" : "DEMO",
+                totalCitizens,
+                totalAuthorities,
+                totalWards: wards.length,
+                unreadNotifications
+            }
         })
     } catch (error) {
         return failure(res, 500, "Unable to load dashboard data")
@@ -283,6 +645,9 @@ export const getWaterStatus = async (req, res) => {
     try {
         const ward = await getWard(req.params.wardId)
         if (!ward) return failure(res, 404, "Ward not found")
+        if (req.userRole === "authority" && ward.assignedAuthority?.toString() !== req.userId) {
+            return failure(res, 403, "Access denied: this ward is not assigned to your account")
+        }
         const [status, recentReading] = await Promise.all([
             WaterStatus.findOne({ ward: ward._id }),
             SensorReading.findOne({ ward: ward._id }).sort({ observedAt: -1 })
@@ -300,10 +665,95 @@ export const getUsers = async (req, res) => {
     try {
         const filter = { role: { $in: ["citizen", "authority", "user"] } }
         if (req.query.role && ["citizen", "authority"].includes(req.query.role)) filter.role = req.query.role
-        const users = await User.find(filter).select("-password").populate("ward", "wardId name").sort({ createdAt: -1 })
-        return res.json({ success: true, data: users })
+        const [users, wards] = await Promise.all([
+            User.find(filter).select("-password").populate("ward", "wardId name").sort({ createdAt: -1 }),
+            Ward.find({ assignedAuthority: { $ne: null } }).select("_id wardId name assignedAuthority").sort({ wardId: 1 })
+        ])
+        const wardsByAuth = new Map()
+        for (const w of wards) {
+            const key = w.assignedAuthority.toString()
+            if (!wardsByAuth.has(key)) wardsByAuth.set(key, [])
+            wardsByAuth.get(key).push({ _id: w._id, wardId: w.wardId, name: w.name })
+        }
+        return res.json({
+            success: true,
+            data: users.map(u => ({
+                ...u.toObject(),
+                assignedWards: wardsByAuth.get(u._id.toString()) || (u.ward ? [u.ward] : [])
+            }))
+        })
     } catch (error) {
         return failure(res, 500, "Unable to load users")
+    }
+}
+
+export const assignUserWards = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) return failure(res, 400, "Invalid user ID")
+        const user = await User.findById(req.params.id).select("-password")
+        if (!user) return failure(res, 404, "User not found")
+        if (user.role !== "authority") return failure(res, 400, "Only Ward Authority accounts can be assigned wards")
+
+        const rawWardIds = Array.isArray(req.body?.wardIds) ? req.body.wardIds : []
+        const targetWards = []
+        for (const wId of rawWardIds) {
+            const ward = await getWard(wId)
+            if (!ward) return failure(res, 404, `Ward not found: ${wId}`)
+            if (!targetWards.some(item => item._id.toString() === ward._id.toString())) {
+                targetWards.push(ward)
+            }
+        }
+
+        const targetIdSet = new Set(targetWards.map(w => w._id.toString()))
+        await Ward.updateMany(
+            { assignedAuthority: user._id, _id: { $nin: [...targetIdSet] } },
+            { $set: { assignedAuthority: null } }
+        )
+
+        const affectedAuthIds = new Set()
+        for (const ward of targetWards) {
+            const prevAuth = ward.assignedAuthority?.toString()
+            if (prevAuth && prevAuth !== user._id.toString()) {
+                affectedAuthIds.add(prevAuth)
+            }
+            ward.assignedAuthority = user._id
+            await ward.save()
+        }
+
+        for (const prevAuthId of affectedAuthIds) {
+            const remaining = await Ward.findOne({ assignedAuthority: prevAuthId }).select("_id")
+            await User.findByIdAndUpdate(prevAuthId, { ward: remaining?._id || null })
+        }
+
+        user.ward = targetWards[0]?._id || null
+        await user.save()
+
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "AUTHORITY_WARDS_UPDATED",
+            targetType: "User",
+            targetId: user._id,
+            details: `Assigned wards [${targetWards.map(w => w.wardId).join(", ") || "none"}] to ${user.email}`
+        })
+        await notifyUsers([user._id], {
+            ward: targetWards[0]?._id || null,
+            type: "system",
+            title: "Ward assignments updated",
+            message: targetWards.length
+                ? `You are assigned to: ${targetWards.map(w => `${w.wardId} (${w.name})`).join(", ")}.`
+                : "Your ward assignments were cleared by an administrator."
+        })
+
+        return res.json({
+            success: true,
+            data: {
+                ...user.toObject(),
+                assignedWards: targetWards.map(w => ({ _id: w._id, wardId: w.wardId, name: w.name }))
+            }
+        })
+    } catch (error) {
+        return failure(res, 500, "Unable to update ward assignments")
     }
 }
 
@@ -355,6 +805,11 @@ const acceptReading = async (payload, source) => {
     const categories = []
     if (flowLpm === 0) categories.push("No Water Supply")
     if (tdsPpm > 500) categories.push("Contaminated Water")
+    const isSimulated = source === "simulated"
+    const sensorId = typeof payload.sensor_id === "string" && payload.sensor_id.trim()
+        ? payload.sensor_id.trim()
+        : `${isSimulated ? "SIM-ESP32" : "ESP32"}-${ward.wardId}`
+
     const reading = await SensorReading.create({
         ward: ward._id,
         flowLpm,
@@ -362,16 +817,21 @@ const acceptReading = async (payload, source) => {
         deviceStatus,
         alerts: categories,
         source,
+        isSimulated,
+        sensorId,
         observedAt
     })
     const linkedComplaints = []
+    const matchedCitizenIds = []
     for (const category of categories) {
-        let complaint = await Complaint.findOne({
+        const matchingActive = await Complaint.find({
             ward: ward._id,
             category,
             status: { $in: activeStatuses }
         }).sort({ createdAt: -1 })
-        if (!complaint) {
+
+        if (!matchingActive.length) {
+            let complaint
             try {
                 complaint = await Complaint.create({
                     ward: ward._id,
@@ -379,6 +839,7 @@ const acceptReading = async (payload, source) => {
                     description: `Automated ${category.toLowerCase()} alert detected by ${source === "simulated" ? "simulated sensor data" : "ESP32 sensor"}.`,
                     location: ward.name,
                     priority: category === "Contaminated Water" ? "Critical" : "High",
+                    slaDueAt: computeSlaDueAt(category === "Contaminated Water" ? "Critical" : "High", ward.slaHours),
                     sensorVerified: true,
                     activeSensorIncident: true,
                     source: "sensor",
@@ -400,29 +861,68 @@ const acceptReading = async (payload, source) => {
                 complaint.sensorVerified = true
                 await complaint.save()
             }
+            linkedComplaints.push(complaint._id)
         } else {
-            complaint.sensorVerified = true
-            await complaint.save()
+            for (const item of matchingActive) {
+                if (!item.sensorVerified) {
+                    item.sensorVerified = true
+                    item.statusHistory.push({
+                        status: item.status,
+                        note: `Matched and verified by ${source === "simulated" ? "simulated" : "ESP32"} sensor reading (Flow ${flowLpm} L/min, TDS ${tdsPpm} ppm)`,
+                        updatedAt: observedAt
+                    })
+                    await item.save()
+                }
+                linkedComplaints.push(item._id)
+                if (item.createdBy) matchedCitizenIds.push(item.createdBy)
+            }
         }
-        linkedComplaints.push(complaint._id)
     }
     reading.complaints = linkedComplaints
     await reading.save()
-    const [waterStatus] = await Promise.all([
-        WaterStatus.findOneAndUpdate(
-            { ward: ward._id },
+
+    if (categories.length) {
+        const admins = await User.find({ role: "admin", isActive: { $ne: false } }).select("_id")
+        await notifyUsers(
+            [ward.assignedAuthority, ...admins.map(a => a._id), ...matchedCitizenIds],
             {
-                $set: {
-                    supplyStatus: flowLpm === 0 ? "Disrupted" : "Normal",
-                    qualityStatus: tdsPpm > 500 ? "Needs Review" : "Normal",
-                    flowLpm,
-                    tdsPpm,
-                    source,
-                    updatedAt: observedAt
-                }
-            },
-            { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
-        ),
+                ward: ward._id,
+                complaint: linkedComplaints[0] || null,
+                type: "water_alert",
+                title: `Water alert in ${ward.wardId} (${ward.name})`,
+                message: `${categories.join(" & ")} detected (${source === "simulated" ? "Simulated" : "ESP32"}: Flow ${flowLpm} L/min, TDS ${tdsPpm} ppm).`
+            }
+        )
+    }
+    const existingStatus = await WaterStatus.findOne({ ward: ward._id })
+    const hasRecentLiveEsp32 = Boolean(
+        existingStatus &&
+        existingStatus.source === "esp32" &&
+        existingStatus.isSimulated === false &&
+        existingStatus.updatedAt &&
+        (Date.now() - new Date(existingStatus.updatedAt).getTime()) <= 60 * 60 * 1000
+    )
+
+    const [waterStatus] = await Promise.all([
+        (isSimulated && hasRecentLiveEsp32)
+            ? Promise.resolve(existingStatus)
+            : WaterStatus.findOneAndUpdate(
+                { ward: ward._id },
+                {
+                    $set: {
+                        supplyStatus: flowLpm === 0 ? "Disrupted" : "Normal",
+                        qualityStatus: tdsPpm > 500 ? "Needs Review" : "Normal",
+                        flowLpm,
+                        tdsPpm,
+                        source,
+                        isSimulated,
+                        sensorId,
+                        isDemo: false,
+                        updatedAt: observedAt
+                    }
+                },
+                { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+            ),
         reading.populate("complaints")
     ])
     return { reading, waterStatus, ward }
@@ -458,7 +958,7 @@ export const listSensorReadings = async (req, res) => {
             const ward = await getWard(req.query.wardId)
             if (!ward) return res.json({ success: true, data: [] })
             if (Array.isArray(filter.ward?.$in) && !filter.ward.$in.some(id => id.toString() === ward._id.toString())) {
-                return res.json({ success: true, data: [] })
+                return failure(res, 403, "Access denied: this ward is not assigned to your account")
             }
             filter.ward = ward._id
         }
@@ -479,6 +979,268 @@ export const getAuthorityOptions = async (req, res) => {
         return res.json({ success: true, data: authorities })
     } catch (error) {
         return failure(res, 500, "Unable to load authorities")
+    }
+}
+
+export const updateWard = async (req, res) => {
+    try {
+        const ward = await getWard(req.params.wardId)
+        if (!ward) return failure(res, 404, "Ward not found")
+        const { name, isActive, slaHours, coordinates } = req.body || {}
+
+        if (name !== undefined) {
+            if (typeof name !== "string" || !name.trim() || name.trim().length > 100) {
+                return failure(res, 400, "Provide a valid ward name")
+            }
+            ward.name = name.trim()
+        }
+        if (typeof isActive === "boolean") {
+            ward.isActive = isActive
+        }
+        if (slaHours !== undefined && slaHours !== "") {
+            const parsedSla = Number(slaHours)
+            if (!Number.isFinite(parsedSla) || parsedSla < 1 || parsedSla > 720) {
+                return failure(res, 400, "SLA hours must be between 1 and 720")
+            }
+            ward.slaHours = parsedSla
+        }
+        if (coordinates && typeof coordinates === "object") {
+            const lat = coordinates.latitude === "" || coordinates.latitude == null ? null : Number(coordinates.latitude)
+            const lng = coordinates.longitude === "" || coordinates.longitude == null ? null : Number(coordinates.longitude)
+            if ((lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+                (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180))) {
+                return failure(res, 400, "Provide valid latitude and longitude")
+            }
+            ward.coordinates = { latitude: lat, longitude: lng }
+        }
+
+        await ward.save()
+        await ward.populate("assignedAuthority", "fullName email isActive")
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: isActive === false ? "WARD_DEACTIVATED" : "WARD_UPDATED",
+            targetType: "Ward",
+            targetId: ward.wardId,
+            details: `Updated ward ${ward.wardId} (active=${ward.isActive}, slaHours=${ward.slaHours})`
+        })
+        return res.json({ success: true, data: ward })
+    } catch (error) {
+        return failure(res, 500, "Unable to update ward")
+    }
+}
+
+export const createAuthorityUser = async (req, res) => {
+    try {
+        const { fullName, email, mobile, password, wardId } = req.body || {}
+        if (
+            typeof fullName !== "string" || !fullName.trim() ||
+            typeof email !== "string" || !/^\S+@\S+\.\S+$/.test(email.trim()) ||
+            typeof mobile !== "string" || !/^\+?[0-9\s()-]{10,20}$/.test(mobile.trim()) ||
+            typeof password !== "string" || password.length < 8
+        ) {
+            return failure(res, 400, "Valid fullName, email, mobile (10-20 chars), and password (min 8 chars) are required")
+        }
+
+        const normalizedEmail = email.trim().toLowerCase()
+        const escaped = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        const existing = await User.findOne({ email: new RegExp(`^${escaped}$`, "i") })
+        if (existing) {
+            return failure(res, 409, "An account with this email already exists")
+        }
+
+        let ward = null
+        if (wardId) {
+            ward = await getWard(wardId)
+            if (!ward) return failure(res, 404, "Selected ward not found")
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 12)
+        const authority = await User.create({
+            fullName: fullName.trim(),
+            email: normalizedEmail,
+            mobile: mobile.trim(),
+            password: hashedPassword,
+            role: "authority",
+            ward: ward?._id || null,
+            mustChangePassword: true
+        })
+
+        if (ward) {
+            const previousAuthorityId = ward.assignedAuthority?.toString() || null
+            ward.assignedAuthority = authority._id
+            await ward.save()
+            if (previousAuthorityId && previousAuthorityId !== authority._id.toString()) {
+                const otherWard = await Ward.findOne({ assignedAuthority: previousAuthorityId }).select("_id")
+                await User.findByIdAndUpdate(previousAuthorityId, { ward: otherWard?._id || null })
+            }
+        }
+
+        const safeUser = await User.findById(authority._id).select("-password").populate("ward", "wardId name")
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "AUTHORITY_CREATED",
+            targetType: "User",
+            targetId: authority._id,
+            details: `Created authority ${authority.email}${ward ? ` assigned to ${ward.wardId}` : ""}`
+        })
+        return res.status(201).json({ success: true, data: safeUser })
+    } catch (error) {
+        return failure(res, 500, "Unable to create authority account")
+    }
+}
+
+export const setUserStatus = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) return failure(res, 400, "Invalid user ID")
+        if (req.params.id === req.userId) return failure(res, 400, "You cannot deactivate your own administrator account")
+        const { isActive } = req.body || {}
+        if (typeof isActive !== "boolean") return failure(res, 400, "isActive boolean is required")
+        const user = await User.findOneAndUpdate(
+            { _id: req.params.id, role: { $in: ["citizen", "authority", "user"] } },
+            { isActive },
+            { new: true }
+        ).select("-password").populate("ward", "wardId name")
+        if (!user) return failure(res, 404, "User not found")
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: isActive ? "USER_ACTIVATED" : "USER_DEACTIVATED",
+            targetType: "User",
+            targetId: user._id,
+            details: `${user.email} (${user.role}) set to ${isActive ? "active" : "inactive"}`
+        })
+        return res.json({ success: true, data: user })
+    } catch (error) {
+        return failure(res, 500, "Unable to update account status")
+    }
+}
+
+export const resetUserPassword = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) return failure(res, 400, "Invalid user ID")
+        if (req.params.id === req.userId) return failure(res, 400, "Use change-password to update your own password")
+        const { temporaryPassword } = req.body || {}
+        if (typeof temporaryPassword !== "string" || temporaryPassword.length < 8) {
+            return failure(res, 400, "Temporary password must be at least 8 characters")
+        }
+        const user = await User.findOne({ _id: req.params.id, role: { $in: ["citizen", "authority", "user"] } })
+        if (!user) return failure(res, 404, "User not found")
+        user.password = await bcrypt.hash(temporaryPassword, 12)
+        user.mustChangePassword = true
+        await user.save()
+        await recordAudit({
+            actor: req.userId,
+            actorRole: req.userRole,
+            action: "USER_PASSWORD_RESET",
+            targetType: "User",
+            targetId: user._id,
+            details: `Temporary password issued for ${user.email}`
+        })
+        return res.json({ success: true, message: `Temporary password set for ${user.email}. Password change required on next login.` })
+    } catch (error) {
+        return failure(res, 500, "Unable to reset password")
+    }
+}
+
+export const listNotifications = async (req, res) => {
+    try {
+        const [items, unreadCount] = await Promise.all([
+            Notification.find({ user: req.userId }).populate("ward", "wardId name").sort({ createdAt: -1 }).limit(30),
+            Notification.countDocuments({ user: req.userId, isRead: false })
+        ])
+        return res.json({ success: true, data: { items, unreadCount } })
+    } catch (error) {
+        return failure(res, 500, "Unable to load notifications")
+    }
+}
+
+export const markNotificationRead = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) return failure(res, 400, "Invalid notification ID")
+        const updated = await Notification.findOneAndUpdate(
+            { _id: req.params.id, user: req.userId },
+            { isRead: true },
+            { new: true }
+        )
+        if (!updated) return failure(res, 404, "Notification not found")
+        return res.json({ success: true, data: updated })
+    } catch (error) {
+        return failure(res, 500, "Unable to update notification")
+    }
+}
+
+export const markAllNotificationsRead = async (req, res) => {
+    try {
+        await Notification.updateMany({ user: req.userId, isRead: false }, { isRead: true })
+        return res.json({ success: true })
+    } catch (error) {
+        return failure(res, 500, "Unable to mark notifications as read")
+    }
+}
+
+export const listAuditLogs = async (req, res) => {
+    try {
+        const logs = await AuditLog.find()
+            .populate("actor", "fullName email role")
+            .sort({ createdAt: -1 })
+            .limit(100)
+        return res.json({ success: true, data: logs })
+    } catch (error) {
+        return failure(res, 500, "Unable to load audit logs")
+    }
+}
+
+export const exportPortalReport = async (req, res) => {
+    try {
+        const [wards, complaints, statuses] = await Promise.all([
+            Ward.find().populate("assignedAuthority", "fullName email").sort({ wardId: 1 }),
+            Complaint.find().populate("ward", "wardId name").sort({ createdAt: -1 }).limit(500),
+            WaterStatus.find()
+        ])
+        const statusByWard = new Map(statuses.map(s => [s.ward.toString(), s]))
+
+        if (req.query.format === "csv") {
+            const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`
+            const rows = [
+                ["Complaint ID", "Ward ID", "Ward Name", "Category", "Priority", "Status", "Sensor Verified", "Location", "Created At", "Resolved At"].join(",")
+            ]
+            for (const c of complaints) {
+                rows.push([
+                    c._id,
+                    c.ward?.wardId || "Unassigned",
+                    c.ward?.name || "",
+                    c.category,
+                    c.priority,
+                    c.status,
+                    c.sensorVerified ? "Yes" : "No",
+                    c.location,
+                    c.createdAt ? new Date(c.createdAt).toISOString() : "",
+                    c.resolvedAt ? new Date(c.resolvedAt).toISOString() : ""
+                ].map(escapeCsv).join(","))
+            }
+            res.setHeader("Content-Type", "text/csv; charset=utf-8")
+            res.setHeader("Content-Disposition", `attachment; filename="mana-neeru-report-${new Date().toISOString().slice(0, 10)}.csv"`)
+            return res.send(rows.join("\n"))
+        }
+
+        return res.json({
+            success: true,
+            data: {
+                generatedAt: new Date().toISOString(),
+                wards: wards.map(w => ({
+                    wardId: w.wardId,
+                    name: w.name,
+                    isActive: w.isActive !== false,
+                    assignedAuthority: w.assignedAuthority?.fullName || "Unassigned",
+                    waterStatus: statusByWard.get(w._id.toString()) || null
+                })),
+                complaintsCount: complaints.length
+            }
+        })
+    } catch (error) {
+        return failure(res, 500, "Unable to generate report")
     }
 }
 

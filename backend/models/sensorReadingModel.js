@@ -34,6 +34,23 @@ const sensorReadingSchema = new mongoose.Schema({
         enum: ["esp32", "simulated"],
         required: true
     },
+    isSimulated: {
+        type: Boolean,
+        default: false
+    },
+    sensorId: {
+        type: String,
+        default: ""
+    },
+    isDemo: {
+        type: Boolean,
+        default: false
+    },
+    demoKey: {
+        type: String,
+        default: null,
+        index: true
+    },
     observedAt: {
         type: Date,
         default: Date.now

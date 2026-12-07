@@ -6,6 +6,11 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "provision:admin": "node scripts/provisionAdmin.js",
+    "provision:authorities": "node scripts/provisionAuthorities.js",
+    "bootstrap:accounts": "node scripts/bootstrapAccounts.js",
+    "seed": "node seed/seedAll.js",
+    "seed:cleanup": "node seed/seedAll.js --cleanup",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -21,8 +26,7 @@
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.6.2",
-    "multer": "^1.4.5-lts.1",
-    "socket.io": "^4.8.3"
+    "multer": "^1.4.5-lts.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"

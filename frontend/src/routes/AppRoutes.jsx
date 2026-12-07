@@ -5,6 +5,7 @@ import LandingPage from "../pages/mana/LandingPage"
 import AuthPage from "../pages/mana/AuthPage"
 import {
     AdminUsersPage,
+    AuditLogsPage,
     DashboardPage,
     IoTMonitoringPage,
     MyComplaintsPage,
@@ -53,6 +54,7 @@ function AppRoutes() {
             <Route path="/admin/wards" element={<ProtectedPage roles={["admin"]}><WardMonitoringPage admin /></ProtectedPage>} />
             <Route path="/admin/iot" element={<ProtectedPage roles={["admin"]}><IoTMonitoringPage admin /></ProtectedPage>} />
             <Route path="/admin/users" element={<ProtectedPage roles={["admin"]}><AdminUsersPage /></ProtectedPage>} />
+            <Route path="/admin/audit-logs" element={<ProtectedPage roles={["admin"]}><AuditLogsPage /></ProtectedPage>} />
 
             <Route path="/water-status" element={<ProtectedPage roles={allRoles}><WaterStatusPage /></ProtectedPage>} />
             <Route path="*" element={<PortalRedirect />} />

@@ -87,7 +87,31 @@ const complaintSchema = new mongoose.Schema({
         note: { type: String, default: "" },
         updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
         updatedAt: { type: Date, default: Date.now }
-    }]
+    }],
+    slaDueAt: {
+        type: Date,
+        default: null
+    },
+    resolvedAt: {
+        type: Date,
+        default: null
+    },
+    citizenFeedback: {
+        rating: { type: Number, min: 1, max: 5, default: null },
+        comment: { type: String, default: "", maxlength: 1000 },
+        unresolvedReopen: { type: Boolean, default: false },
+        submittedAt: { type: Date, default: null },
+        _id: false
+    },
+    isDemo: {
+        type: Boolean,
+        default: false
+    },
+    demoKey: {
+        type: String,
+        default: null,
+        index: true
+    }
 }, { timestamps: true })
 
 complaintSchema.index({ ward: 1, category: 1, status: 1, createdAt: -1 })

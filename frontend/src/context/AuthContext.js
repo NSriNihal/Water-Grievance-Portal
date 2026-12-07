@@ -44,7 +44,7 @@ export function AuthProvider({ children }) {
             setUser(currentUser)
             saveAuthSession(currentUser, token)
             return currentUser
-        } catch (error) {
+        } catch {
             syncSession(null, "")
             return null
         }
@@ -70,9 +70,11 @@ export function AuthProvider({ children }) {
                 setUser(currentUser)
                 saveAuthSession(currentUser, storedSession.token)
             } catch (error) {
-                clearAuthSession()
-                setUser(null)
-                setToken("")
+                if (!error?.isNetworkError) {
+                    clearAuthSession()
+                    setUser(null)
+                    setToken("")
+                }
             } finally {
                 setLoading(false)
             }

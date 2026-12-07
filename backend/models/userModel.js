@@ -19,13 +19,30 @@ const userSchema = new mongoose.Schema({
     },
     role:{
         type:String,
-        enum:["citizen","authority","admin","user","seller","owner","deliveryBoy"],
+        enum:["citizen","authority","admin","user"],
         default:"citizen"
     },
     ward: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Ward",
         default: null
+    },
+    mustChangePassword: {
+        type: Boolean,
+        default: false
+    },
+    isActive: {
+        type: Boolean,
+        default: true
+    },
+    isDemo: {
+        type: Boolean,
+        default: false
+    },
+    demoKey: {
+        type: String,
+        default: null,
+        index: true
     },
     isAvailable:{
         type:Boolean,

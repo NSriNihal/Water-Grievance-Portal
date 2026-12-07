@@ -8,7 +8,9 @@ export const getCurrentUser = async (req, res) => {
             return res.status(400).json({ message: "userId not found" })
         }
 
-        const user = await User.findById(userId).select("-password")
+        const user = await User.findById(userId)
+            .select("-password")
+            .populate("ward", "wardId name")
 
         if (!user) {
             return res.status(404).json({ message: "User not found" })

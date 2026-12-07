@@ -10,7 +10,7 @@ Mana Neeru connects citizens, water supply authorities, and government administr
 - `backend/` — Express 5 REST API, Mongoose models, JWT authentication, and image uploads
 - MongoDB — stores users, wards, complaints, water status, and sensor readings
 
-The existing authentication, database connection, image upload service, and legacy API mounts are retained. The Mana Neeru interface and new water service APIs use the existing application structure and dependencies.
+The authentication, database connection, image upload service, and water governance APIs power the Mana Neeru portal.
 
 ## Run locally
 
@@ -56,20 +56,15 @@ The frontend is served at `http://localhost:5173`. `VITE_API_URL` may be a backe
 ## Accounts and roles
 
 - Citizen registration is open at `/register`. New accounts are always created as `citizen`.
-- `authority` and `admin` accounts must be provisioned by an administrator. To bootstrap the first admin, create a citizen account, then update that user's role in MongoDB (the default Mongoose collection is `users`):
+- `authority` and `admin` accounts must be provisioned by an administrator. To bootstrap the initial Super Admin and test Ward Authority (`W01`), run from `backend/`:
 
-  ```javascript
-  db.users.updateOne(
-    { email: "admin@example.com" },
-    { $set: { role: "admin" } }
-  )
+  ```powershell
+  npm run bootstrap:accounts
   ```
 
-- An administrator can promote a citizen to `authority`, create wards, and assign each ward to an authority from the portal.
-- To provision a GHMC worker, first create their account at `/register` or have them register, then sign in as an admin and set their role to `Authority` at `/admin/users`. Create wards and assign the worker at `/admin/wards`. Authority accounts can sign in at `/login` and see complaints routed to their assigned wards. Admin accounts can view all complaints at `/admin/complaints`.
-- Existing legacy `user` accounts can sign in as citizens. Legacy delivery roles remain in the database model for compatibility with the retained API modules.
-
-The first admin must be bootstrapped by updating a registered user's `role` to `admin` in MongoDB (see above). Public registration always creates a citizen account.
+  Or run `npm run provision:admin` to interactively create or promote an administrator account.
+- An administrator can create Ward Authority accounts or promote a citizen to `authority` at `/admin/users`, and create/manage wards and assign authorities at `/admin/wards`.
+- Authority accounts can sign in at `/login` (Ward Authority tab) and manage complaints and water status for their assigned wards only. Admin accounts can view and manage all wards and complaints.
 
 ## Complaint locations and routing
 
@@ -82,16 +77,18 @@ All authenticated endpoints use the existing JWT bearer token or auth cookie. Wa
 | Method | Endpoint | Access |
 |---|---|---|
 | `GET` | `/api/water/dashboard` | Citizen, authority, admin |
-| `GET` | `/api/water/wards` | Authenticated |
+| `GET` | `/api/water/wards` | Admin & citizen see all; authority sees assigned wards |
 | `POST` | `/api/water/wards` | Admin |
+| `PATCH` | `/api/water/wards/:wardId` | Admin |
 | `PUT` | `/api/water/wards/:wardId/authority` | Admin |
-| `GET` | `/api/water/wards/:wardId/status` | Authenticated |
+| `GET` | `/api/water/wards/:wardId/status` | Citizen & admin; authority for assigned wards only |
 | `GET` | `/api/water/complaints` | Citizen sees own; authority sees assigned wards; admin sees all |
 | `POST` | `/api/water/complaints` | Citizen |
 | `PATCH` | `/api/water/complaints/:id/ward` | Admin |
 | `PATCH` | `/api/water/complaints/:id` | Authority for assigned wards, admin |
 | `GET` | `/api/water/users` | Admin |
 | `PUT` | `/api/water/users/:id/role` | Admin |
+| `POST` | `/api/water/authorities` | Admin |
 | `GET` | `/api/water/sensor-readings` | Authority, admin |
 | `POST` | `/api/water/iot/readings` | IoT device with `x-api-key` |
 | `POST` | `/api/water/iot/simulate` | Admin |

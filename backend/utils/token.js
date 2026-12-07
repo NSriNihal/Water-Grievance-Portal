@@ -1,12 +1,10 @@
 //function to generate a token
 import jwt from "jsonwebtoken"
 const genToken = async (userId)=>{
-    try{
-        const token = await jwt.sign({userId},process.env.SECRETKEY,{expiresIn:"7d"})
-        return token
-    }catch(error){
-        console.log(error)
+    if (!process.env.SECRETKEY) {
+        throw new Error("SECRETKEY is missing in environment variables")
     }
+    return jwt.sign({userId},process.env.SECRETKEY,{expiresIn:"7d"})
 }
 
 export default genToken

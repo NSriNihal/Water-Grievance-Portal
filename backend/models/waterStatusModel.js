@@ -24,6 +24,23 @@ const waterStatusSchema = new mongoose.Schema({
         enum: ["esp32", "simulated"],
         default: "esp32"
     },
+    isSimulated: {
+        type: Boolean,
+        default: false
+    },
+    sensorId: {
+        type: String,
+        default: ""
+    },
+    isDemo: {
+        type: Boolean,
+        default: false
+    },
+    demoKey: {
+        type: String,
+        default: null,
+        index: true
+    },
     updatedAt: { type: Date, default: Date.now }
 }, { timestamps: true })
 
