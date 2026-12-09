@@ -43,6 +43,46 @@ function PortalShell({ children, title, eyebrow }) {
     const [notifOpen, setNotifOpen] = useState(false)
     const [notifications, setNotifications] = useState([])
     const [unreadCount, setUnreadCount] = useState(0)
+    const [userMenuOpen, setUserMenuOpen] = useState(false)
+    const [profileOpen, setProfileOpen] = useState(false)
+    const [editingProfile, setEditingProfile] = useState(false)
+    const [profileForm, setProfileForm] = useState({ fullName: "", mobile: "" })
+    const [profileSaving, setProfileSaving] = useState(false)
+    const [profileError, setProfileError] = useState("")
+    const [profileSuccess, setProfileSuccess] = useState("")
+
+    const openProfileModal = () => {
+        setUserMenuOpen(false)
+        setEditingProfile(false)
+        setProfileError("")
+        setProfileSuccess("")
+        setProfileForm({
+            fullName: user?.fullName || "",
+            mobile: user?.mobile || ""
+        })
+        setProfileOpen(true)
+    }
+
+    const handleSaveProfile = async (event) => {
+        event.preventDefault()
+        setProfileError("")
+        setProfileSuccess("")
+        setProfileSaving(true)
+        try {
+            await requestJson("/user/profile", {
+                token,
+                method: "PATCH",
+                body: JSON.stringify(profileForm)
+            })
+            await refreshUser()
+            setEditingProfile(false)
+            setProfileSuccess("Profile updated successfully.")
+        } catch (requestError) {
+            setProfileError(requestError.message || "Unable to update profile.")
+        } finally {
+            setProfileSaving(false)
+        }
+    }
 
     useEffect(() => {
         if (!token) return undefined
@@ -152,14 +192,47 @@ function PortalShell({ children, title, eyebrow }) {
                             <p>Report an issue. Help your ward respond.</p>
                         </div>
                     </div>
-                    <button className="sidebar-user" onClick={handleLogout} type="button">
-                        <span className="avatar">{user?.fullName?.charAt(0)?.toUpperCase() || "M"}</span>
-                        <span className="user-copy">
-                            <strong>{user?.fullName || "Portal user"}</strong>
-                            <small>{role === "admin" ? "Government administrator" : role === "authority" ? "Water authority" : "Citizen"}</small>
-                        </span>
-                        <span className="logout-glyph" aria-label="Log out">↗</span>
-                    </button>
+                    <div className="sidebar-user-wrap">
+                        {userMenuOpen && (
+                            <div className="sidebar-user-menu" role="menu" aria-label="Account options">
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="sidebar-user-option"
+                                    onClick={openProfileModal}
+                                >
+                                    <span>Profile</span>
+                                    <span>↗</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="sidebar-user-option danger"
+                                    onClick={() => {
+                                        setUserMenuOpen(false)
+                                        handleLogout()
+                                    }}
+                                >
+                                    <span>Logout</span>
+                                    <span>↗</span>
+                                </button>
+                            </div>
+                        )}
+                        <button
+                            className="sidebar-user"
+                            onClick={() => setUserMenuOpen(open => !open)}
+                            type="button"
+                            aria-expanded={userMenuOpen}
+                            aria-haspopup="menu"
+                        >
+                            <span className="avatar">{user?.fullName?.charAt(0)?.toUpperCase() || "M"}</span>
+                            <span className="user-copy">
+                                <strong>{user?.fullName || "Portal user"}</strong>
+                                <small>{role === "admin" ? "Government administrator" : role === "authority" ? "Water authority" : "Citizen"}</small>
+                            </span>
+                            <span className="logout-glyph" aria-hidden="true">{userMenuOpen ? "▾" : "▴"}</span>
+                        </button>
+                    </div>
                 </div>
             </aside>
 
@@ -214,6 +287,71 @@ function PortalShell({ children, title, eyebrow }) {
                 </header>
                 <div className="portal-content">{children}</div>
             </main>
+            {profileOpen && (
+                <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setProfileOpen(false) }}>
+                    <section className="detail-panel" role="dialog" aria-modal="true" aria-labelledby="user-profile-title">
+                        <button className="modal-close" onClick={() => setProfileOpen(false)} aria-label="Close">×</button>
+                        <span className="page-eyebrow">ACCOUNT PROFILE</span>
+                        <h2 id="user-profile-title">{user?.fullName || "Portal user"}</h2>
+                        {profileSuccess && <div className="form-success" style={{ marginTop: "10px" }}>{profileSuccess}</div>}
+                        {profileError && <div className="form-error" style={{ marginTop: "10px" }}>{profileError}</div>}
+                        {editingProfile ? (
+                            <form className="portal-form" style={{ marginTop: "14px" }} onSubmit={handleSaveProfile}>
+                                <label>
+                                    Full name
+                                    <input
+                                        value={profileForm.fullName}
+                                        onChange={e => setProfileForm(c => ({ ...c, fullName: e.target.value }))}
+                                        required
+                                    />
+                                </label>
+                                <label>
+                                    Email address (cannot be changed)
+                                    <input
+                                        type="email"
+                                        value={user?.email || ""}
+                                        disabled
+                                    />
+                                </label>
+                                <label>
+                                    Mobile number
+                                    <input
+                                        type="tel"
+                                        value={profileForm.mobile}
+                                        onChange={e => setProfileForm(c => ({ ...c, mobile: e.target.value }))}
+                                        required
+                                    />
+                                </label>
+                                <div className="form-actions">
+                                    <button type="button" className="text-link" onClick={() => { setEditingProfile(false); setProfileError("") }}>
+                                        Cancel
+                                    </button>
+                                    <button type="submit" className="button-primary" disabled={profileSaving}>
+                                        {profileSaving ? "Saving…" : "Save profile"} <span>→</span>
+                                    </button>
+                                </div>
+                            </form>
+                        ) : (
+                            <>
+                                <div className="profile-details-grid">
+                                    <div><small>ROLE</small><strong>{role === "admin" ? "Government Administrator" : role === "authority" ? "Ward Water Authority" : "Citizen"}</strong></div>
+                                    <div><small>EMAIL</small><strong>{user?.email || "—"}</strong></div>
+                                    <div><small>MOBILE</small><strong>{user?.mobile || "—"}</strong></div>
+                                    {user?.ward?.wardId && <div><small>PRIMARY WARD</small><strong>{user.ward.wardId}{user.ward.name ? ` — ${user.ward.name}` : ""}</strong></div>}
+                                </div>
+                                <div className="form-actions" style={{ marginTop: "18px" }}>
+                                    <button type="button" className="location-detect-button" onClick={() => { setProfileSuccess(""); setProfileError(""); setEditingProfile(true) }}>
+                                        Edit profile
+                                    </button>
+                                    <button type="button" className="button-primary" onClick={() => { setProfileOpen(false); handleLogout() }}>
+                                        Logout <span>↗</span>
+                                    </button>
+                                </div>
+                            </>
+                        )}
+                    </section>
+                </div>
+            )}
             {user?.mustChangePassword && (
                 <div className="modal-backdrop">
                     <section className="detail-panel" role="dialog" aria-modal="true" aria-labelledby="force-password-title">

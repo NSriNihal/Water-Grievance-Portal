@@ -78,3 +78,39 @@ export const deleteAddress = async (req, res) => {
         return res.status(500).json({ message: "deleteAddress error", error })
     }
 }
+
+export const updateProfile = async (req, res) => {
+    try {
+        const { fullName, mobile } = req.body || {}
+        const user = await User.findById(req.userId)
+        if (!user) {
+            return res.status(404).json({ message: "User not found" })
+        }
+
+        if (fullName !== undefined) {
+            if (typeof fullName !== "string" || !fullName.trim() || fullName.trim().length > 100) {
+                return res.status(400).json({ message: "Provide a valid full name" })
+            }
+            user.fullName = fullName.trim()
+        }
+
+        if (mobile !== undefined) {
+            if (typeof mobile !== "string" || !/^\+?[0-9\s()-]{10,20}$/.test(mobile.trim())) {
+                return res.status(400).json({ message: "Provide a valid mobile number (10-20 digits)" })
+            }
+            user.mobile = mobile.trim()
+        }
+
+        await user.save()
+        const safeUser = await User.findById(user._id)
+            .select("-password")
+            .populate("ward", "wardId name")
+
+        return res.status(200).json({
+            message: "Profile updated successfully",
+            user: safeUser
+        })
+    } catch (error) {
+        return res.status(500).json({ message: "Unable to update profile" })
+    }
+}
