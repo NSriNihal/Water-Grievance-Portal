@@ -60,6 +60,7 @@ function LandingPage() {
             <footer className="landing-footer">
                 <span>© {new Date().getFullYear()} Mana Neeru</span>
                 <span>SMART WATER GOVERNANCE &amp; GRIEVANCE PORTAL</span>
+                <a href="https://www.linkedin.com/in/nimishakavi-sri-nihal-723069271/" target="_blank" rel="noopener noreferrer">Created by Nimisha Kavi Sri Nihal ↗</a>
                 <Link to="/register">Create a citizen account ↗</Link>
             </footer>
         </div>
