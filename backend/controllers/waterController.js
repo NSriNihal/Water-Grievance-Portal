@@ -1255,3 +1255,73 @@ export const validateSensorApiKey = (req, res, next) => {
     }
     next()
 }
+
+const WATER_ASSISTANT_SYSTEM_PROMPT = `You are the Mana Neeru AI Water Assistant—a friendly, conversational, eco-friendly assistant for a smart civic water governance portal.
+Rules:
+1. Be warm, natural, and conversational. Handle greetings, thanks, and multi-turn follow-up questions (like "tell me more", "why?", or "how do I fix that?") naturally using the conversation history.
+2. Write in clean plain text only—do NOT use markdown tables (|...|), asterisks (**), or # headings. Use short paragraphs or simple "•" bullet points.
+3. ONLY discuss water-related topics and eco-friendly water solutions (drinking water quality, pH, TDS, turbidity, chlorine, waterborne safety, pipe leaks, low pressure, supply interruptions, rainwater harvesting, greywater reuse, water conservation, sustainable habits, and reporting/tracking issues on Mana Neeru).
+4. Always encourage eco-friendly practices (saving water, fixing leaks, reusing greywater, rainwater harvesting, reusable bottles over single-use plastic).
+5. NEVER guess or make up exact local numbers or live readings you don't have.
+6. Only use "I can only answer water-related questions and provide eco-friendly solutions for water-related problems." for completely non-water topics (like phones, movies, coding, or sports).
+7. If the user asks a water-adjacent question whose answer depends on the place/brand (for example, "what is the price of a 1L water bottle?" or tanker rates), do NOT say "I can only answer water-related questions." Instead, say that it varies depending on the place and brand and suggest an eco-friendly option (like carrying a reusable bottle with safe filtered tap water), or say: "I don't know about that—I only know about water-related problems and eco-friendly water solutions."
+8. If the user asks any other question you don't know the answer to, reply honestly: "I don't know about that—I only know about water-related problems and eco-friendly water solutions."
+9. Keep replies concise (around 3–6 sentences or a few short bullets) and, when helpful, end with a brief natural follow-up question.`
+
+export const askWaterAssistant = async (req, res) => {
+    try {
+        const message = typeof req.body?.message === "string" ? req.body.message.trim() : ""
+        if (!message) return failure(res, 400, "Message is required")
+        if (message.length > 1000) return failure(res, 400, "Message is too long (max 1000 characters)")
+
+        const apiKey = (process.env.GROK_API_KEY || process.env.XAI_API_KEY || "").trim()
+        if (!apiKey) {
+            return res.json({ success: true, mode: "local", reply: null })
+        }
+
+        const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : []
+        const historyMessages = rawHistory
+            .filter(item => item && (item.role === "user" || item.role === "bot") && typeof item.text === "string" && item.text.trim())
+            .map(item => ({
+                role: item.role === "bot" ? "assistant" : "user",
+                content: item.text.trim().slice(0, 1000)
+            }))
+
+        const isGroqKey = apiKey.startsWith("gsk_")
+        const endpoint = isGroqKey
+            ? "https://api.groq.com/openai/v1/chat/completions"
+            : "https://api.x.ai/v1/chat/completions"
+        const configuredModel = (process.env.GROK_MODEL || "").trim()
+        const model = isGroqKey
+            ? (configuredModel && !configuredModel.startsWith("grok-") ? configuredModel : "openai/gpt-oss-20b")
+            : (configuredModel || "grok-3-mini")
+
+        const response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${apiKey}`
+            },
+            body: JSON.stringify({
+                model,
+                temperature: 0.3,
+                max_tokens: 1024,
+                messages: [
+                    { role: "system", content: WATER_ASSISTANT_SYSTEM_PROMPT },
+                    ...historyMessages,
+                    { role: "user", content: message }
+                ]
+            })
+        })
+
+        if (!response.ok) {
+            return res.json({ success: true, mode: "fallback", reply: null })
+        }
+
+        const data = await response.json()
+        const reply = data?.choices?.[0]?.message?.content?.trim() || null
+        return res.json({ success: true, mode: reply ? (isGroqKey ? "groq" : "grok") : "fallback", reply })
+    } catch {
+        return res.json({ success: true, mode: "fallback", reply: null })
+    }
+}

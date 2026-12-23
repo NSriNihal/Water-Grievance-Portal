@@ -12,6 +12,14 @@ function LandingPage() {
                 <nav>
                     <a href="#how-it-works">How it works</a>
                     <a href="#services">Services</a>
+                    <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => window.dispatchEvent(new Event("open-ai-water-assistant"))}
+                        style={{ border: 0, background: "transparent", padding: 0 }}
+                    >
+                        AI Water Assistant
+                    </button>
                     <Link to="/login" className="landing-login">Sign in <span>↗</span></Link>
                 </nav>
             </header>

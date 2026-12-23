@@ -2,6 +2,7 @@ import express from "express"
 import isAuth from "../middlewares/isAuth.js"
 import { requireRole } from "../middlewares/requireRole.js"
 import {
+    askWaterAssistant,
     assignWardAuthority,
     assignComplaintWard,
     assignUserWards,
@@ -65,5 +66,6 @@ router.get("/reports/export", isAuth, requireRole("admin"), exportPortalReport)
 router.get("/sensor-readings", isAuth, requireRole(...staffRoles), listSensorReadings)
 router.post("/iot/readings", validateSensorApiKey, receiveSensorReading)
 router.post("/iot/simulate", isAuth, requireRole("admin"), simulateSensorReading)
+router.post("/assistant", askWaterAssistant)
 
 export default router
