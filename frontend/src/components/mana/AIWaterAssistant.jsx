@@ -217,10 +217,10 @@ export default function AIWaterAssistant() {
             flowAnimationRef.current = null
 
             const controls = {
-                top: { x: (startX + endX) / 2, y: Math.min(startY, endY) - 38 },
-                bottom: { x: (startX + endX) / 2, y: Math.max(startY, endY) + 38 },
-                left: { x: Math.min(startX, endX) - 38, y: (startY + endY) / 2 },
-                right: { x: Math.max(startX, endX) + 38, y: (startY + endY) / 2 },
+                top: { x: (startX + endX) / 2, y: Math.min(startY, endY) - 54 },
+                bottom: { x: (startX + endX) / 2, y: Math.max(startY, endY) + 54 },
+                left: { x: Math.min(startX, endX) - 54, y: (startY + endY) / 2 },
+                right: { x: Math.max(startX, endX) + 54, y: (startY + endY) / 2 },
                 home: { x: (startX + endX) / 2, y: (startY + endY) / 2 }
             }
             const control = controls[side] || controls.home
@@ -229,33 +229,27 @@ export default function AIWaterAssistant() {
             targetOffset = { x: endX, y: endY }
             const keyframes = [0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.72, 0.82, 0.91, 1]
                 .map(offset => {
-                    const progress = Math.min(offset / 0.82, 1)
+                    const progress = offset * offset * (3 - 2 * offset)
                     const inverse = 1 - progress
                     const x = inverse * inverse * startX +
                         2 * inverse * progress * control.x + progress * progress * endX
                     const y = inverse * inverse * startY +
                         2 * inverse * progress * control.y + progress * progress * endY
-                    const deformation = Math.sin(Math.PI * Math.min(offset / 0.95, 1))
-                    const radius = offset < 0.12 || offset > 0.9
-                        ? "999px"
-                        : "47% 53% 61% 39% / 58% 42% 55% 45%"
 
                     return {
                         offset,
-                        transform: `${translate(x, y)} scaleX(${1 + deformation * 0.08}) scaleY(${1 - deformation * 0.08}) rotate(${-3 * deformation}deg)`,
-                        borderRadius: radius,
+                        transform: translate(x, y),
                         easing: "linear"
                     }
                 })
 
             if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
                 fab.style.transform = translate(endX, endY)
-                fab.style.borderRadius = "999px"
                 scheduleScan()
                 return
             }
 
-            fab.style.willChange = "transform, border-radius"
+            fab.style.willChange = "transform"
             const animation = fab.animate(keyframes, {
                 duration: 1350,
                 easing: "linear",
@@ -265,7 +259,6 @@ export default function AIWaterAssistant() {
             animation.onfinish = () => {
                 if (disposed || flowAnimationRef.current !== animation) return
                 fab.style.transform = translate(endX, endY)
-                fab.style.borderRadius = "999px"
                 fab.style.willChange = "auto"
                 flowAnimationRef.current = null
                 animation.cancel()
