@@ -227,28 +227,26 @@ export default function AIWaterAssistant() {
             const translate = (x, y) => `translate3d(${x}px, ${y}px, 0)`
 
             targetOffset = { x: endX, y: endY }
-            const keyframes = [
-                {
-                    offset: 0,
-                    transform: `${translate(startX, startY)} scale(1)`,
-                    borderRadius: "999px"
-                },
-                {
-                    offset: 0.42,
-                    transform: `${translate(control.x, control.y)} scaleX(1.08) scaleY(0.9) rotate(-3deg)`,
-                    borderRadius: "47% 53% 61% 39% / 58% 42% 55% 45%"
-                },
-                {
-                    offset: 0.76,
-                    transform: `${translate(endX, endY)} scaleX(1.04) scaleY(0.96) rotate(1deg)`,
-                    borderRadius: "54% 46% 43% 57% / 47% 55% 45% 53%"
-                },
-                {
-                    offset: 1,
-                    transform: `${translate(endX, endY)} scale(1)`,
-                    borderRadius: "999px"
-                }
-            ]
+            const keyframes = [0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.72, 0.82, 0.91, 1]
+                .map(offset => {
+                    const progress = Math.min(offset / 0.82, 1)
+                    const inverse = 1 - progress
+                    const x = inverse * inverse * startX +
+                        2 * inverse * progress * control.x + progress * progress * endX
+                    const y = inverse * inverse * startY +
+                        2 * inverse * progress * control.y + progress * progress * endY
+                    const deformation = Math.sin(Math.PI * Math.min(offset / 0.95, 1))
+                    const radius = offset < 0.12 || offset > 0.9
+                        ? "999px"
+                        : "47% 53% 61% 39% / 58% 42% 55% 45%"
+
+                    return {
+                        offset,
+                        transform: `${translate(x, y)} scaleX(${1 + deformation * 0.08}) scaleY(${1 - deformation * 0.08}) rotate(${-3 * deformation}deg)`,
+                        borderRadius: radius,
+                        easing: "linear"
+                    }
+                })
 
             if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
                 fab.style.transform = translate(endX, endY)
@@ -259,8 +257,8 @@ export default function AIWaterAssistant() {
 
             fab.style.willChange = "transform, border-radius"
             const animation = fab.animate(keyframes, {
-                duration: 920,
-                easing: "cubic-bezier(0.22, 0.72, 0.22, 1)",
+                duration: 1350,
+                easing: "linear",
                 fill: "forwards"
             })
             flowAnimationRef.current = animation
