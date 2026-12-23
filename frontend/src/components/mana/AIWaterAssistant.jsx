@@ -70,6 +70,12 @@ const KNOWLEDGE_BASE = [
     }
 ]
 
+const COLLISION_TARGETS = [
+    "a", "button", "input", "select", "textarea", "[role='button']", "[role='link']",
+    "[tabindex]", "[contenteditable='true']", "h1", "h2", "h3", "h4", "h5", "h6",
+    "p", "label", "li", "td", "th", "[class*='-card']", "[class*='-panel']"
+].join(",")
+
 function hasWholeTerm(text, term) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     return new RegExp(`\\b${escaped}\\b`, "i").test(text)
@@ -133,6 +139,10 @@ export default function AIWaterAssistant() {
     const [input, setInput] = useState("")
     const [sending, setSending] = useState(false)
     const [messages, setMessages] = useState([INITIAL_MESSAGE])
+    const widgetRootRef = useRef(null)
+    const fabRef = useRef(null)
+    const flowAnimationRef = useRef(null)
+    const collisionScanRef = useRef(null)
     const messagesEndRef = useRef(null)
     const prevSessionKeyRef = useRef(userSessionKey)
 
@@ -151,6 +161,238 @@ export default function AIWaterAssistant() {
         window.addEventListener("open-ai-water-assistant", handleOpen)
         return () => window.removeEventListener("open-ai-water-assistant", handleOpen)
     }, [])
+
+    useEffect(() => {
+        const fab = fabRef.current
+        if (!fab) return undefined
+
+        let scanFrame = 0
+        let disposed = false
+        let targetOffset = { x: 0, y: 0 }
+
+        const clamp = (value, min, max) => Math.max(min, Math.min(value, max))
+        const makeRect = (left, top, width, height) => ({
+            left,
+            top,
+            right: left + width,
+            bottom: top + height
+        })
+        const overlaps = (rect, obstacle, gap = 8) =>
+            rect.left < obstacle.right + gap &&
+            rect.right > obstacle.left - gap &&
+            rect.top < obstacle.bottom + gap &&
+            rect.bottom > obstacle.top - gap
+
+        const getObstacles = () => {
+            const root = widgetRootRef.current
+            return Array.from(document.querySelectorAll(COLLISION_TARGETS))
+                .filter(element => !root?.contains(element) && element.getClientRects().length)
+                .map(element => {
+                    const style = window.getComputedStyle(element)
+                    const bounds = element.getBoundingClientRect()
+                    return {
+                        element,
+                        bounds,
+                        visible: style.visibility !== "hidden" && Number(style.opacity) > 0.02 &&
+                            bounds.width > 0 && bounds.height > 0
+                    }
+                })
+                .filter(obstacle => obstacle.visible)
+        }
+
+        const animateTo = (destination, side) => {
+            const currentRect = fab.getBoundingClientRect()
+            const width = fab.offsetWidth
+            const height = fab.offsetHeight
+            const homeLeft = window.innerWidth - width - 22
+            const homeTop = window.innerHeight - height - 22
+            const startX = currentRect.left + currentRect.width / 2 - (homeLeft + width / 2)
+            const startY = currentRect.top + currentRect.height / 2 - (homeTop + height / 2)
+            const endX = destination.left - homeLeft
+            const endY = destination.top - homeTop
+
+            if (Math.abs(endX - startX) < 2 && Math.abs(endY - startY) < 2) return
+
+            flowAnimationRef.current?.cancel()
+            flowAnimationRef.current = null
+
+            const controls = {
+                top: { x: (startX + endX) / 2, y: Math.min(startY, endY) - 38 },
+                bottom: { x: (startX + endX) / 2, y: Math.max(startY, endY) + 38 },
+                left: { x: Math.min(startX, endX) - 38, y: (startY + endY) / 2 },
+                right: { x: Math.max(startX, endX) + 38, y: (startY + endY) / 2 },
+                home: { x: (startX + endX) / 2, y: (startY + endY) / 2 }
+            }
+            const control = controls[side] || controls.home
+            const translate = (x, y) => `translate3d(${x}px, ${y}px, 0)`
+
+            targetOffset = { x: endX, y: endY }
+            const keyframes = [
+                {
+                    offset: 0,
+                    transform: `${translate(startX, startY)} scale(1)`,
+                    borderRadius: "999px"
+                },
+                {
+                    offset: 0.42,
+                    transform: `${translate(control.x, control.y)} scaleX(1.08) scaleY(0.9) rotate(-3deg)`,
+                    borderRadius: "47% 53% 61% 39% / 58% 42% 55% 45%"
+                },
+                {
+                    offset: 0.76,
+                    transform: `${translate(endX, endY)} scaleX(1.04) scaleY(0.96) rotate(1deg)`,
+                    borderRadius: "54% 46% 43% 57% / 47% 55% 45% 53%"
+                },
+                {
+                    offset: 1,
+                    transform: `${translate(endX, endY)} scale(1)`,
+                    borderRadius: "999px"
+                }
+            ]
+
+            if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+                fab.style.transform = translate(endX, endY)
+                fab.style.borderRadius = "999px"
+                scheduleScan()
+                return
+            }
+
+            fab.style.willChange = "transform, border-radius"
+            const animation = fab.animate(keyframes, {
+                duration: 920,
+                easing: "cubic-bezier(0.22, 0.72, 0.22, 1)",
+                fill: "forwards"
+            })
+            flowAnimationRef.current = animation
+            animation.onfinish = () => {
+                if (disposed || flowAnimationRef.current !== animation) return
+                fab.style.transform = translate(endX, endY)
+                fab.style.borderRadius = "999px"
+                fab.style.willChange = "auto"
+                flowAnimationRef.current = null
+                animation.cancel()
+                scheduleScan()
+            }
+        }
+
+        const scanForCollisions = () => {
+            if (disposed || flowAnimationRef.current) return
+
+            const width = fab.offsetWidth
+            const height = fab.offsetHeight
+            const homeLeft = window.innerWidth - width - 22
+            const homeTop = window.innerHeight - height - 22
+            const current = fab.getBoundingClientRect()
+            const obstacles = getObstacles()
+            const currentHits = obstacles.filter(obstacle => overlaps(current, obstacle.bounds))
+            const home = makeRect(homeLeft, homeTop, width, height)
+
+            if (!currentHits.length) {
+                if ((Math.abs(targetOffset.x) > 2 || Math.abs(targetOffset.y) > 2) &&
+                    !obstacles.some(obstacle => overlaps(home, obstacle.bounds))) {
+                    animateTo(home, "home")
+                }
+                return
+            }
+
+            const minLeft = 14
+            const maxLeft = Math.max(minLeft, window.innerWidth - width - 14)
+            const minTop = 14
+            const maxTop = Math.max(minTop, window.innerHeight - height - 14)
+            const candidates = []
+            const addCandidate = (left, top, side) => {
+                if (left < minLeft || left > maxLeft || top < minTop || top > maxTop) return
+                if (candidates.some(candidate => Math.abs(candidate.left - left) < 2 && Math.abs(candidate.top - top) < 2)) return
+                candidates.push({ left, top, side, rect: makeRect(left, top, width, height) })
+            }
+
+            for (const { bounds } of currentHits) {
+                addCandidate(clamp(current.left, minLeft, maxLeft), bounds.top - height - 14, "top")
+                addCandidate(clamp(current.left, minLeft, maxLeft), bounds.bottom + 14, "bottom")
+                addCandidate(bounds.left - width - 14, clamp(current.top, minTop, maxTop), "left")
+                addCandidate(bounds.right + 14, clamp(current.top, minTop, maxTop), "right")
+            }
+
+            addCandidate(homeLeft, minTop, "top")
+            addCandidate(minLeft, homeTop, "left")
+            addCandidate(minLeft, minTop, "left")
+            addCandidate(homeLeft, homeTop, "home")
+
+            const safeCandidates = candidates
+                .filter(candidate => !obstacles.some(obstacle => overlaps(candidate.rect, obstacle.bounds)))
+                .sort((a, b) => {
+                    const distance = candidate =>
+                        Math.hypot(candidate.left - current.left, candidate.top - current.top)
+                    return distance(a) - distance(b)
+                })
+
+            if (safeCandidates.length) {
+                animateTo(safeCandidates[0].rect, safeCandidates[0].side)
+                return
+            }
+
+            const gridCandidates = []
+            for (let row = 0; row <= 4; row++) {
+                for (let column = 0; column <= 4; column++) {
+                    const left = minLeft + (maxLeft - minLeft) * column / 4
+                    const top = minTop + (maxTop - minTop) * row / 4
+                    addCandidate(left, top, row < 2 ? "top" : column < 2 ? "left" : "right")
+                    const candidate = candidates[candidates.length - 1]
+                    if (candidate && !gridCandidates.some(item => item.left === candidate.left && item.top === candidate.top)) {
+                        gridCandidates.push(candidate)
+                    }
+                }
+            }
+            const leastBlocked = gridCandidates
+                .map(candidate => ({
+                    ...candidate,
+                    collisions: obstacles.reduce((count, obstacle) =>
+                        count + (overlaps(candidate.rect, obstacle.bounds) ? 1 : 0), 0)
+                }))
+                .sort((a, b) => a.collisions - b.collisions)[0]
+            if (leastBlocked) animateTo(leastBlocked.rect, leastBlocked.side)
+        }
+
+        const scheduleScan = () => {
+            if (scanFrame || disposed) return
+            scanFrame = window.requestAnimationFrame(() => {
+                scanFrame = 0
+                scanForCollisions()
+            })
+        }
+        collisionScanRef.current = scheduleScan
+
+        const observer = new MutationObserver(records => {
+            const root = widgetRootRef.current
+            if (records.some(record => !root?.contains(record.target))) scheduleScan()
+        })
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+        const resizeObserver = typeof ResizeObserver === "undefined"
+            ? null
+            : new ResizeObserver(scheduleScan)
+        resizeObserver?.observe(document.documentElement)
+
+        window.addEventListener("resize", scheduleScan, { passive: true })
+        window.addEventListener("scroll", scheduleScan, { passive: true, capture: true })
+        scheduleScan()
+
+        return () => {
+            disposed = true
+            observer.disconnect()
+            resizeObserver?.disconnect()
+            window.removeEventListener("resize", scheduleScan)
+            window.removeEventListener("scroll", scheduleScan, true)
+            if (scanFrame) window.cancelAnimationFrame(scanFrame)
+            flowAnimationRef.current?.cancel()
+            flowAnimationRef.current = null
+            collisionScanRef.current = null
+        }
+    }, [])
+
+    useEffect(() => {
+        collisionScanRef.current?.()
+    }, [open])
 
     useEffect(() => {
         if (open) {
@@ -195,7 +437,7 @@ export default function AIWaterAssistant() {
     const showSuggestions = messages.length === 1
 
     return (
-        <>
+        <div ref={widgetRootRef} className="ai-assistant-root">
             {open && (
                 <section className="ai-assistant-panel" role="dialog" aria-label="AI Water Assistant">
                     <div className="ai-assistant-head">
@@ -263,6 +505,7 @@ export default function AIWaterAssistant() {
 
             <button
                 type="button"
+                ref={fabRef}
                 className="ai-assistant-fab"
                 onClick={() => setOpen(v => !v)}
                 aria-expanded={open}
@@ -270,6 +513,6 @@ export default function AIWaterAssistant() {
                 <span aria-hidden="true">💧</span>
                 <span>{open ? "Close Assistant" : "AI Water Assistant"}</span>
             </button>
-        </>
+        </div>
     )
 }
