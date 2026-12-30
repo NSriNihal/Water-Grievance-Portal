@@ -317,6 +317,14 @@ export default function AIWaterAssistant() {
                     return distance(a) - distance(b)
                 })
 
+            const safeHome = safeCandidates.find(candidate =>
+                candidate.left === homeLeft && candidate.top === homeTop
+            )
+            if (safeHome) {
+                animateTo(home, "home")
+                return
+            }
+
             if (safeCandidates.length) {
                 animateTo(safeCandidates[0].rect, safeCandidates[0].side)
                 return
