@@ -15,7 +15,20 @@ const userSchema = new mongoose.Schema({
     },
     mobile:{
         type:String,
-        required:true
+        required:function () {
+            return this.authProvider !== "google"
+        },
+        default:""
+    },
+    authProvider:{
+        type:String,
+        enum:["local","google"],
+        default:"local"
+    },
+    googleId:{
+        type:String,
+        default:null,
+        index:true
     },
     role:{
         type:String,

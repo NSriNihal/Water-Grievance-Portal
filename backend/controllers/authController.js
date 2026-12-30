@@ -1,4 +1,5 @@
 import mongoose from "mongoose"
+import { randomBytes } from "crypto"
 import User from "../models/userModel.js"
 import bcrypt from "bcryptjs"
 import genToken from "../utils/token.js"
@@ -103,8 +104,11 @@ export const signIn = async(req,res) =>{
         const user = await User.findOne({ email: new RegExp(`^${escapeRegex(normalizedEmail)}$`, "i") })
             .populate("ward", "wardId name")
 
-        if(!user || !user.password){
+        if(!user){
             return res.status(401).json({message:"Invalid email or password"})
+        }
+        if (!user.password) {
+            return res.status(401).json({message:"This account uses Google Sign-In. Please click Continue with Google."})
         }
         if (user.isActive === false) {
             return res.status(403).json({message:"Your account has been deactivated. Contact an administrator."})
@@ -226,5 +230,186 @@ export const changePassword = async (req, res) => {
             return res.status(503).json({ message: "Database connection unavailable. Please try again shortly." })
         }
         return res.status(500).json({ message: "Unable to update password" })
+    }
+}
+
+const getFrontendAuthUrl = (mode = "login") => {
+    const base = (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/$/, "")
+    return `${base}/${mode === "register" ? "register" : "login"}`
+}
+
+const getGoogleCallbackUrl = (req) => {
+    if (process.env.GOOGLE_CALLBACK_URL) {
+        return process.env.GOOGLE_CALLBACK_URL.trim()
+    }
+    const protocol = req.headers["x-forwarded-proto"]?.split(",")[0].trim() || req.protocol
+    return `${protocol}://${req.get("host")}/api/auth/google/callback`
+}
+
+export const googleAuthRedirect = (req, res) => {
+    const mode = req.query.mode === "register" ? "register" : "login"
+    const expectedRole = ["citizen", "authority", "admin"].includes(req.query.expectedRole)
+        ? req.query.expectedRole
+        : "citizen"
+
+    const clientId = process.env.GOOGLE_CLIENT_ID?.trim()
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim()
+    if (!clientId || !clientSecret) {
+        const errorUrl = new URL(getFrontendAuthUrl(mode))
+        errorUrl.searchParams.set("oauthError", "Google OAuth is not configured on the server.")
+        return res.redirect(errorUrl.toString())
+    }
+
+    const state = randomBytes(24).toString("hex")
+    const isProduction = process.env.NODE_ENV === "production"
+    res.cookie("oauth_state", JSON.stringify({ state, mode, expectedRole }), {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: isProduction,
+        maxAge: 10 * 60 * 1000
+    })
+
+    const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: getGoogleCallbackUrl(req),
+        response_type: "code",
+        scope: "openid email profile",
+        state,
+        prompt: "select_account"
+    })
+
+    return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`)
+}
+
+export const googleAuthCallback = async (req, res) => {
+    let mode = "login"
+    let expectedRole = "citizen"
+
+    try {
+        const rawCookie = req.cookies?.oauth_state
+        res.clearCookie("oauth_state", {
+            httpOnly: true,
+            sameSite: "lax",
+            secure: process.env.NODE_ENV === "production"
+        })
+
+        let stored = null
+        if (rawCookie) {
+            try {
+                stored = JSON.parse(rawCookie)
+                if (stored?.mode === "register") mode = "register"
+                if (["citizen", "authority", "admin"].includes(stored?.expectedRole)) {
+                    expectedRole = stored.expectedRole
+                }
+            } catch {
+                stored = null
+            }
+        }
+
+        const redirectWithError = (message) => {
+            const url = new URL(getFrontendAuthUrl(mode))
+            url.searchParams.set("oauthError", message)
+            return res.redirect(url.toString())
+        }
+
+        if (req.query.error) {
+            const msg = req.query.error === "access_denied"
+                ? "Google sign-in was cancelled."
+                : "Google authentication failed. Please try again."
+            return redirectWithError(msg)
+        }
+
+        const code = typeof req.query.code === "string" ? req.query.code : ""
+        const state = typeof req.query.state === "string" ? req.query.state : ""
+        if (!code || !state || !stored?.state || stored.state !== state) {
+            return redirectWithError("Invalid or expired Google authentication session. Please try again.")
+        }
+
+        const clientId = process.env.GOOGLE_CLIENT_ID?.trim()
+        const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim()
+        if (!clientId || !clientSecret) {
+            return redirectWithError("Google OAuth is not configured on the server.")
+        }
+
+        if (mongoose.connection.readyState !== 1) {
+            return redirectWithError("Database connection unavailable. Please try again shortly.")
+        }
+
+        const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+                code,
+                client_id: clientId,
+                client_secret: clientSecret,
+                redirect_uri: getGoogleCallbackUrl(req),
+                grant_type: "authorization_code"
+            })
+        })
+        const tokenPayload = await tokenRes.json().catch(() => ({}))
+        if (!tokenRes.ok || !tokenPayload.access_token) {
+            return redirectWithError("Unable to verify Google authorization code. Please try again.")
+        }
+
+        const profileRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+            headers: { Authorization: `Bearer ${tokenPayload.access_token}` }
+        })
+        const profile = await profileRes.json().catch(() => ({}))
+        if (!profileRes.ok || !profile.email || !profile.email_verified) {
+            return redirectWithError("A verified Google email address is required.")
+        }
+
+        const normalizedEmail = String(profile.email).trim().toLowerCase()
+        let user = await User.findOne({ email: new RegExp(`^${escapeRegex(normalizedEmail)}$`, "i") })
+            .populate("ward", "wardId name")
+
+        if (user) {
+            if (user.isActive === false) {
+                return redirectWithError("Your account has been deactivated. Contact an administrator.")
+            }
+
+            const actualRole = user.role === "user" ? "citizen" : user.role
+            if (mode === "login" && expectedRole && actualRole !== expectedRole) {
+                const roleNames = {
+                    citizen: "Citizen",
+                    authority: "Ward Authority",
+                    admin: "Government Admin"
+                }
+                return redirectWithError(
+                    `This account is registered as ${roleNames[actualRole] || actualRole}, not ${roleNames[expectedRole]}. Select the matching sign-in option.`
+                )
+            }
+
+            if (!user.googleId && profile.sub) {
+                user.googleId = String(profile.sub)
+                await user.save()
+            }
+        } else {
+            if (mode === "login" && expectedRole !== "citizen") {
+                return redirectWithError("No Ward Authority or Government Admin account exists for this Google email. Contact an administrator.")
+            }
+
+            user = await User.create({
+                fullName: (profile.name && String(profile.name).trim()) || normalizedEmail.split("@")[0],
+                email: normalizedEmail,
+                mobile: "",
+                role: "citizen",
+                authProvider: "google",
+                googleId: profile.sub ? String(profile.sub) : null,
+                isActive: true
+            })
+        }
+
+        const token = await genToken(user._id)
+        if (!token) {
+            return redirectWithError("Unable to create authentication session.")
+        }
+
+        res.cookie("token", token, getCookieOptions())
+        return res.redirect(`${getFrontendAuthUrl("login")}#google_token=${encodeURIComponent(token)}`)
+    } catch {
+        const url = new URL(getFrontendAuthUrl(mode))
+        url.searchParams.set("oauthError", "Unable to complete Google sign-in. Please try again.")
+        return res.redirect(url.toString())
     }
 }
