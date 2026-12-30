@@ -248,9 +248,16 @@ const getGoogleCallbackUrl = (req) => {
 
 export const googleAuthRedirect = (req, res) => {
     const mode = req.query.mode === "register" ? "register" : "login"
-    const expectedRole = ["citizen", "authority", "admin"].includes(req.query.expectedRole)
-        ? req.query.expectedRole
-        : "citizen"
+    const requestedRole = typeof req.query.expectedRole === "string" ? req.query.expectedRole : "citizen"
+
+    if (requestedRole !== "citizen") {
+        const errorUrl = new URL(getFrontendAuthUrl(mode))
+        errorUrl.searchParams.set(
+            "oauthError",
+            "Google sign-in is only available for Citizen accounts. Ward Authorities and Government Admins must sign in with email and password."
+        )
+        return res.redirect(errorUrl.toString())
+    }
 
     const clientId = process.env.GOOGLE_CLIENT_ID?.trim()
     const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim()
@@ -262,7 +269,7 @@ export const googleAuthRedirect = (req, res) => {
 
     const state = randomBytes(24).toString("hex")
     const isProduction = process.env.NODE_ENV === "production"
-    res.cookie("oauth_state", JSON.stringify({ state, mode, expectedRole }), {
+    res.cookie("oauth_state", JSON.stringify({ state, mode, expectedRole: "citizen" }), {
         httpOnly: true,
         sameSite: "lax",
         secure: isProduction,
@@ -283,7 +290,6 @@ export const googleAuthRedirect = (req, res) => {
 
 export const googleAuthCallback = async (req, res) => {
     let mode = "login"
-    let expectedRole = "citizen"
 
     try {
         const rawCookie = req.cookies?.oauth_state
@@ -298,9 +304,6 @@ export const googleAuthCallback = async (req, res) => {
             try {
                 stored = JSON.parse(rawCookie)
                 if (stored?.mode === "register") mode = "register"
-                if (["citizen", "authority", "admin"].includes(stored?.expectedRole)) {
-                    expectedRole = stored.expectedRole
-                }
             } catch {
                 stored = null
             }
@@ -369,14 +372,9 @@ export const googleAuthCallback = async (req, res) => {
             }
 
             const actualRole = user.role === "user" ? "citizen" : user.role
-            if (mode === "login" && expectedRole && actualRole !== expectedRole) {
-                const roleNames = {
-                    citizen: "Citizen",
-                    authority: "Ward Authority",
-                    admin: "Government Admin"
-                }
+            if (actualRole !== "citizen") {
                 return redirectWithError(
-                    `This account is registered as ${roleNames[actualRole] || actualRole}, not ${roleNames[expectedRole]}. Select the matching sign-in option.`
+                    "Google sign-in is only available for Citizen accounts. Ward Authorities and Government Admins must sign in with email and password."
                 )
             }
 
@@ -385,10 +383,6 @@ export const googleAuthCallback = async (req, res) => {
                 await user.save()
             }
         } else {
-            if (mode === "login" && expectedRole !== "citizen") {
-                return redirectWithError("No Ward Authority or Government Admin account exists for this Google email. Contact an administrator.")
-            }
-
             user = await User.create({
                 fullName: (profile.name && String(profile.name).trim()) || normalizedEmail.split("@")[0],
                 email: normalizedEmail,
